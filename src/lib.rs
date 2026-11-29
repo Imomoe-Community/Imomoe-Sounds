@@ -52,6 +52,8 @@ struct State {
     exclusive_convar: u64,
     cvar_map: Option<String>,
     live: bool,
+    closing: bool,
+    lifecycle_hooks: Vec<LifecycleHook>,
     hooks: Vec<&'static str>,
     sound_registered: bool,
     precache: bool,
@@ -60,6 +62,15 @@ struct State {
     observer_schema: Option<ObserverSchema>,
     life_state_offset: Option<i32>,
     observer_pawn_offset: Option<i32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LifecycleHook {
+    Manifest,
+    MapStart,
+    MapEnd,
+    EntityDeleted,
+    GameFrame,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +82,14 @@ pub(crate) struct ObserverSchema {
 }
 
 fn with_state<T>(action: impl FnOnce(&mut State) -> T) -> Option<T> {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard
+        .as_mut()
+        .filter(|state| state.thread == thread::current().id() && !state.closing)?;
+    Some(action(state))
+}
+
+fn with_cleanup_state<T>(action: impl FnOnce(&mut State) -> T) -> Option<T> {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = guard
         .as_mut()
@@ -267,6 +286,8 @@ fn prepare_state() -> Result<State, Box<dyn Error>> {
         exclusive_convar: create_exclusive_convar(),
         cvar_map: current_cvar_map(),
         live: false,
+        closing: false,
+        lifecycle_hooks: Vec::new(),
         hooks: Vec::new(),
         sound_registered: false,
         precache,
@@ -280,69 +301,95 @@ fn prepare_state() -> Result<State, Box<dyn Error>> {
 }
 
 fn start() -> Result<(), Box<dyn Error>> {
-    boundary(
+    let result = boundary(
         "start",
         Err("imomoe_sounds: initialization panicked".into()),
-        || {
-            let state = match prepare_state() {
-                Ok(state) => state,
-                Err(error) => {
-                    plugify::error!("imomoe_sounds: {}; sounds disabled", error);
-                    return Ok(());
-                }
-            };
-            let precache = state.precache;
-            let exclusive_registered = valid_convar(state.exclusive_convar);
-            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
-            if unsafe { std::ptr::addr_of!(s2sdk::__s2sdk_GetEventInt).read() }.is_none() {
-                plugify::warning!(
-                    "imomoe_sounds: GetEventInt unavailable; round results use the common cue"
-                );
-            }
-            s2sdk::OnMapEnd_Register(on_map_end);
-            s2sdk::OnMapStart_Register(on_map_start);
-            s2sdk::OnEntityDeleted_Register(on_entity_deleted);
-            s2sdk::OnGameFrame_Register(on_game_frame);
-            if precache {
-                s2sdk::OnBuildGameSessionManifest_Register(on_manifest);
-            }
-            for &event in EVENTS {
-                let result = s2sdk::HookEvent(&Str::from_str(event), on_event, event_mode(event));
-                if result == EventHookError::Okay {
-                    with_state(|state| state.hooks.push(event));
-                } else {
-                    plugify::warning!("imomoe_sounds: cannot observe {}: {:?}", event, result);
-                }
-            }
-            let registered = s2sdk::AddConsoleCommand(
-                &Str::from_str(SOUND_COMMAND),
-                &Str::from_str("Toggle extra announcements"),
-                ConVarFlag::ClientCanExecute,
-                on_sound_command,
-                HookMode::Pre,
-            );
-            with_state(|state| state.sound_registered = registered);
-            if !registered {
-                plugify::warning!(
-                    "imomoe_sounds: !sound is already in use or could not be registered"
-                );
-            }
-            if exclusive_registered {
-                if unsafe { std::ptr::addr_of!(s2sdk::__s2sdk_GetCurrentMap).read() }.is_none() {
-                    plugify::warning!(
-                        "imomoe_sounds: ConVar CFG map reload requires S2SDK GetCurrentMap"
-                    );
-                }
-                exec_cvar_config();
-            } else {
-                plugify::warning!(
-                    "imomoe_sounds: cannot register {}; using the exclusive default",
-                    EXCLUSIVE_CONVAR
-                );
-            }
-            Ok(())
-        },
-    )
+        start_inner,
+    );
+    if let Err(start_error) = result {
+        if STATE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            && let Err(cleanup_error) = boundary(
+                "startup rollback",
+                Err("imomoe_sounds: startup rollback panicked".into()),
+                cleanup,
+            )
+        {
+            return Err(format!("{start_error}; startup rollback failed: {cleanup_error}").into());
+        }
+        return Err(start_error);
+    }
+    Ok(())
+}
+
+fn start_inner() -> Result<(), Box<dyn Error>> {
+    let state = match prepare_state() {
+        Ok(state) => state,
+        Err(error) => {
+            plugify::error!("imomoe_sounds: {}; sounds disabled", error);
+            return Ok(());
+        }
+    };
+    let precache = state.precache;
+    let exclusive_registered = valid_convar(state.exclusive_convar);
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+    if unsafe { std::ptr::addr_of!(s2sdk::__s2sdk_GetEventInt).read() }.is_none() {
+        plugify::warning!(
+            "imomoe_sounds: GetEventInt unavailable; round results use the common cue"
+        );
+    }
+    register_lifecycle_hook(LifecycleHook::MapEnd, || {
+        s2sdk::OnMapEnd_Register(on_map_end)
+    });
+    register_lifecycle_hook(LifecycleHook::MapStart, || {
+        s2sdk::OnMapStart_Register(on_map_start)
+    });
+    register_lifecycle_hook(LifecycleHook::EntityDeleted, || {
+        s2sdk::OnEntityDeleted_Register(on_entity_deleted)
+    });
+    register_lifecycle_hook(LifecycleHook::GameFrame, || {
+        s2sdk::OnGameFrame_Register(on_game_frame)
+    });
+    if precache {
+        register_lifecycle_hook(LifecycleHook::Manifest, || {
+            s2sdk::OnBuildGameSessionManifest_Register(on_manifest)
+        });
+    }
+    for &event in EVENTS {
+        let result = s2sdk::HookEvent(&Str::from_str(event), on_event, event_mode(event));
+        if result == EventHookError::Okay {
+            with_state(|state| state.hooks.push(event));
+        } else {
+            plugify::warning!("imomoe_sounds: cannot observe {}: {:?}", event, result);
+        }
+    }
+    let registered = s2sdk::AddConsoleCommand(
+        &Str::from_str(SOUND_COMMAND),
+        &Str::from_str("Toggle extra announcements"),
+        ConVarFlag::ClientCanExecute,
+        on_sound_command,
+        HookMode::Pre,
+    );
+    with_state(|state| state.sound_registered = registered);
+    if !registered {
+        plugify::warning!("imomoe_sounds: !sound is already in use or could not be registered");
+    }
+    if exclusive_registered {
+        if unsafe { std::ptr::addr_of!(s2sdk::__s2sdk_GetCurrentMap).read() }.is_none() {
+            plugify::warning!("imomoe_sounds: ConVar CFG map reload requires S2SDK GetCurrentMap");
+        }
+        exec_cvar_config();
+    } else {
+        plugify::warning!(
+            "imomoe_sounds: cannot register {}; using the exclusive default",
+            EXCLUSIVE_CONVAR
+        );
+    }
+    Ok(())
+}
+
+fn register_lifecycle_hook(hook: LifecycleHook, register: impl FnOnce()) {
+    with_state(|state| state.lifecycle_hooks.push(hook));
+    register();
 }
 
 fn event_mode(name: &str) -> HookMode {
@@ -354,40 +401,73 @@ fn event_mode(name: &str) -> HookMode {
 }
 
 fn end() -> Result<(), Box<dyn Error>> {
-    boundary("end", Err("imomoe_sounds: cleanup panicked".into()), || {
-        let Some(mut state) = STATE.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+    boundary(
+        "end",
+        Err("imomoe_sounds: cleanup panicked".into()),
+        cleanup,
+    )
+}
+
+fn cleanup() -> Result<(), Box<dyn Error>> {
+    let lifecycle_hooks = {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = guard.as_mut() else {
             return Ok(());
         };
-        if state.precache {
-            s2sdk::OnBuildGameSessionManifest_Unregister(on_manifest);
+        if state.thread != thread::current().id() {
+            return Err("imomoe_sounds: cleanup must run on its game thread".into());
         }
-        s2sdk::OnMapStart_Unregister(on_map_start);
-        s2sdk::OnMapEnd_Unregister(on_map_end);
-        s2sdk::OnEntityDeleted_Unregister(on_entity_deleted);
-        s2sdk::OnGameFrame_Unregister(on_game_frame);
-        if state.sound_registered {
-            s2sdk::RemoveCommand(&Str::from_str(SOUND_COMMAND), on_sound_command);
+        state.closing = true;
+        state.lifecycle_hooks.clone()
+    };
+    for hook in lifecycle_hooks {
+        match hook {
+            LifecycleHook::Manifest => s2sdk::OnBuildGameSessionManifest_Unregister(on_manifest),
+            LifecycleHook::MapStart => s2sdk::OnMapStart_Unregister(on_map_start),
+            LifecycleHook::MapEnd => s2sdk::OnMapEnd_Unregister(on_map_end),
+            LifecycleHook::EntityDeleted => s2sdk::OnEntityDeleted_Unregister(on_entity_deleted),
+            LifecycleHook::GameFrame => s2sdk::OnGameFrame_Unregister(on_game_frame),
         }
-        for event in state.hooks {
-            let result = s2sdk::UnhookEvent(&Str::from_str(event), on_event, event_mode(event));
-            if !matches!(
-                result,
-                EventHookError::Okay | EventHookError::NotActive | EventHookError::InvalidCallback
-            ) {
-                plugify::error!("imomoe_sounds: cannot remove {}: {:?}", event, result);
+        with_cleanup_state(|state| {
+            state
+                .lifecycle_hooks
+                .retain(|registered| *registered != hook)
+        });
+    }
+
+    let mut errors = Vec::new();
+    let (sound_registered, hooks) =
+        with_cleanup_state(|state| (state.sound_registered, state.hooks.clone()))
+            .expect("state was present at cleanup start");
+    if sound_registered {
+        if s2sdk::RemoveCommand(&Str::from_str(SOUND_COMMAND), on_sound_command) {
+            with_cleanup_state(|state| state.sound_registered = false);
+        } else {
+            errors.push(format!("cannot remove command {SOUND_COMMAND}"));
+        }
+    }
+    for event in hooks {
+        match s2sdk::UnhookEvent(&Str::from_str(event), on_event, event_mode(event)) {
+            EventHookError::Okay | EventHookError::NotActive | EventHookError::InvalidCallback => {
+                with_cleanup_state(|state| state.hooks.retain(|registered| *registered != event));
             }
+            result => errors.push(format!("cannot remove event {event}: {result:?}")),
         }
-        if state.live {
-            state.playback.stop_all();
-        }
-        if let Err(error) = state.preferences.flush() {
-            plugify::error!(
-                "imomoe_sounds: cannot save player_preferences.json: {}",
-                error
-            );
-        }
-        Ok(())
+    }
+    let (tracks, flush_result) = with_cleanup_state(|state| {
+        state.live = false;
+        (state.playback.take_all_tracks(), state.preferences.flush())
     })
+    .expect("state was present during cleanup");
+    playback::stop_tracks(tracks);
+    if let Err(error) = flush_result {
+        errors.push(format!("cannot save player_preferences.json: {error}"));
+    }
+    if !errors.is_empty() {
+        return Err(format!("imomoe_sounds: cleanup incomplete: {}", errors.join("; ")).into());
+    }
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    Ok(())
 }
 
 unsafe extern "C" fn on_map_start() {
@@ -930,6 +1010,26 @@ mod tests {
 
     static TEST_MUTEX: Mutex<()> = Mutex::new(());
     static EMISSIONS: Mutex<Vec<(String, Vec<i32>)>> = Mutex::new(Vec::new());
+    static REMOVE_COMMAND_SUCCEEDS: AtomicBool = AtomicBool::new(false);
+    static UNHOOK_EVENT_RETRY: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn test_remove_command(_: &Str, _: s2sdk::ConCommandCallback) -> bool {
+        REMOVE_COMMAND_SUCCEEDS.load(Ordering::SeqCst)
+    }
+
+    unsafe extern "C" fn test_unhook_event(
+        name: &Str,
+        _: s2sdk::EventCallback,
+        _: HookMode,
+    ) -> EventHookError {
+        if name.as_str() == "player_death" || UNHOOK_EVENT_RETRY.load(Ordering::SeqCst) {
+            EventHookError::InvalidCallback
+        } else if name.as_str() == "round_end" {
+            EventHookError::InvalidEvent
+        } else {
+            EventHookError::Okay
+        }
+    }
 
     #[test]
     fn cvar_cfg_seeds_defaults_once_and_leaves_operator_edits() {
@@ -966,6 +1066,71 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "imomoe_sounds_exclusive 1\n"
         );
+    }
+
+    #[test]
+    fn failed_unload_keeps_unremoved_registrations_for_a_retry() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        crate::test_support::init_plugify_values();
+        let dir = tempfile::tempdir().unwrap();
+        let preferences_path = dir.path().join("prefs.json");
+        fs::create_dir(&preferences_path).unwrap();
+        let mut preferences = Preferences::new(preferences_path.clone(), true);
+        assert!(preferences.toggle(42).1.is_err());
+        fs::remove_dir(&preferences_path).unwrap();
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
+            thread: thread::current().id(),
+            playback: Playback::new(
+                Config::parse(r#"{"announcements":{"round_end":{"clips":["Generic"]}}}"#).unwrap(),
+            )
+            .unwrap(),
+            preferences,
+            combat: Combat::default(),
+            warmup_combat: Combat::default(),
+            teammates_are_enemies: 0,
+            exclusive_convar: 0,
+            cvar_map: None,
+            live: false,
+            closing: false,
+            lifecycle_hooks: Vec::new(),
+            hooks: vec!["player_death", "round_end"],
+            sound_registered: true,
+            precache: false,
+            pending_round_start: None,
+            special_round_bgm_tick: None,
+            observer_schema: None,
+            life_state_offset: None,
+            observer_pawn_offset: None,
+        });
+        REMOVE_COMMAND_SUCCEEDS.store(false, Ordering::SeqCst);
+        UNHOOK_EVENT_RETRY.store(false, Ordering::SeqCst);
+        unsafe {
+            s2sdk::__s2sdk_RemoveCommand = Some(test_remove_command);
+            s2sdk::__s2sdk_UnhookEvent = Some(test_unhook_event);
+        }
+
+        let first = end();
+        assert!(first.is_err());
+        let (command_remains, events_remain) = STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|state| (state.sound_registered, state.hooks.clone()))
+            .unwrap();
+        assert!(command_remains);
+        assert_eq!(events_remain, ["round_end"]);
+        assert!(preferences_path.is_file());
+        assert!(with_state(|_| ()).is_none());
+
+        REMOVE_COMMAND_SUCCEEDS.store(true, Ordering::SeqCst);
+        UNHOOK_EVENT_RETRY.store(true, Ordering::SeqCst);
+        assert!(end().is_ok());
+        assert!(STATE.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        unsafe {
+            s2sdk::__s2sdk_RemoveCommand = None;
+            s2sdk::__s2sdk_UnhookEvent = None;
+        }
+        UNHOOK_EVENT_RETRY.store(false, Ordering::SeqCst);
     }
 
     unsafe extern "C" fn max_clients() -> i32 {
@@ -1040,6 +1205,8 @@ mod tests {
             exclusive_convar: 0,
             cvar_map: None,
             live: true,
+            closing: false,
+            lifecycle_hooks: Vec::new(),
             hooks: Vec::new(),
             sound_registered: false,
             precache: false,
@@ -1158,6 +1325,8 @@ mod tests {
             exclusive_convar: 0,
             cvar_map: None,
             live: true,
+            closing: false,
+            lifecycle_hooks: Vec::new(),
             hooks: Vec::new(),
             sound_registered: false,
             precache: false,

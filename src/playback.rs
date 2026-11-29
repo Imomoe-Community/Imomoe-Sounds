@@ -181,11 +181,22 @@ impl Playback {
         (event.flatten(), previous)
     }
 
-    pub fn stop_all(&mut self) {
-        stop_world(self.take_interruptible());
-        for ((source, _), event) in self.tracks.entity.drain() {
-            stop_if_valid(source, &event);
-        }
+    pub fn take_all_tracks(&mut self) -> (BTreeSet<String>, Vec<(i32, String)>) {
+        let world = self.take_interruptible();
+        let spatial = self
+            .tracks
+            .entity
+            .drain()
+            .map(|((source, _), event)| (source, event))
+            .collect();
+        (world, spatial)
+    }
+}
+
+pub(crate) fn stop_tracks((world, spatial): (BTreeSet<String>, Vec<(i32, String)>)) {
+    stop_world(world);
+    for (source, event) in spatial {
+        stop_if_valid(source, &event);
     }
 }
 
