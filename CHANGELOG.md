@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.1] - 2026-12-01
+
+### 简体中文
+
+- `headshot_streak.N` 表示本回合本条命的第 N 次爆头击杀，普通击杀不清零。同一 tick 内先获得击杀、随后阵亡或断线，不会丢掉已经排队的全服播报。
+- 自动开局、冻结结束和公共回合结束没有事件本人；即使配置为 `actor`，现在也会向全服未静音的听众播报。显式空播放列表仍保持静音。
+- 修正 `!sound` 聊天回复的可选前缀及 Workshop 资源路径处理；启动只完成一部分时会回滚，清理一项失败不会跳过其余项。
+
+### English
+
+- `headshot_streak.N` counts a player's Nth headshot kill in the current life and round. Other kills do not reset it. A same-tick death or disconnect no longer drops a broadcast already earned by the player.
+- Automatic round start, freeze end, and shared round end cues reach all unmuted listeners even with an `actor` audience. An explicitly empty playlist stays silent.
+- Fixed optional prefixes in `!sound` chat replies and Workshop resource paths. Partial startup is rolled back, and a cleanup failure does not skip the remaining work.
+
+---
+
 ## [0.2.0] - 2026-11-21
 
 ### 简体中文

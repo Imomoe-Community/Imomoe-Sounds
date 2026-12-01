@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "name": "imomoe_sounds",
   "description": "Configurable CS2 announcements and per-player sound preferences",
   "author": "Mai Ooizumi",
