@@ -69,8 +69,8 @@
 
 #### 玩家开关与聊天前缀 / Player Toggle & Chat Prefix
 
-- 玩家在聊天或控制台输入 `!sound` 切换个人播报开关。偏好以 SteamID64 为键即时原子写入 `player_preferences.json`，仅保存与服务端 `enabled_by_default` 不同的设置。<br><sub><sup>`!sound` toggles personal announcements and persists non-default preferences atomically by SteamID64 to `player_preferences.json`.</sup></sub>
-- 配置 `chat_prefix_marker`（如 `"<prefix>"`）且安装 `imomoe_chat_prefix` 时，`!sound` 聊天回复会自动注入当前社区前缀；前缀插件缺失时自动移除标记与分隔空格，控制台回复始终保持纯文本。<br><sub><sup>When `chat_prefix_marker` is set and `imomoe_chat_prefix` is loaded, `!sound` chat replies prepend the shared prefix; console replies remain plain text.</sup></sub>
+- 在聊天中输入 `!sound`，或在玩家控制台输入 `sound`，即可切换个人播报。与服务端 `enabled_by_default` 不同的设置按 SteamID64 原子写入 `player_preferences.json`。<br><sub><sup>Type `!sound` in chat or `sound` in the player console. Non-default preferences are saved atomically by SteamID64 in `player_preferences.json`.</sup></sub>
+- 设置 `chat_prefix_marker`（如 `"<prefix>"`）即可在聊天回复中使用 `imomoe_chat_prefix` 提供的前缀。未设置、前缀不可用或使用玩家控制台时，只显示切换结果。<br><sub><sup>Set `chat_prefix_marker` (e.g. `"<prefix>"`) to use the shared prefix in chat. Without the setting or an available prefix, and in the player console, only the toggle result is shown.</sup></sub>
 
 ---
 

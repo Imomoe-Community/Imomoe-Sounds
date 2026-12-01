@@ -32,7 +32,7 @@ pub(crate) struct Config {
     pub enabled_by_default: bool,
     pub shutdown_min_streak: usize,
     pub combo_window_seconds: f64,
-    pub chat_prefix_marker: Option<String>,
+    pub prefix_sound_replies: bool,
     pub workshop: Option<Workshop>,
     pub playlists: BTreeMap<String, Playlist>,
 }
@@ -223,7 +223,7 @@ impl Config {
             enabled_by_default: raw.enabled_by_default,
             shutdown_min_streak: raw.shutdown_min_streak,
             combo_window_seconds: raw.combo_window_seconds,
-            chat_prefix_marker: raw.chat_prefix_marker,
+            prefix_sound_replies: raw.chat_prefix_marker.is_some(),
             workshop: raw.workshop,
             playlists,
         })
@@ -361,7 +361,7 @@ mod tests {
         }"#,
         )
         .unwrap();
-        assert_eq!(config.chat_prefix_marker.as_deref(), Some("{prefix}"));
+        assert!(config.prefix_sound_replies);
         assert!(config.playlists["round_end.t"].clips.is_empty());
         assert!(Config::parse(r#"{"chat_prefix_marker":""}"#).is_err());
         assert!(Config::parse(r#"{"chat_prefix_marker":"a\nb"}"#).is_err());

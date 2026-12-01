@@ -67,8 +67,8 @@ Configs support JSONC comments and trailing commas and are strictly validated ag
 
 #### Player Toggle & Chat Prefix
 
-- Players type `!sound` in chat or console to toggle personal announcements. Non-default settings are persisted atomically per SteamID64 to `player_preferences.json`.
-- When `chat_prefix_marker` (e.g. `"<prefix>"`) is configured and `imomoe_chat_prefix` is installed, `!sound` chat replies prepend the current prefix; if absent, the marker and its separator space are stripped cleanly. Console replies stay plain text.
+- Type `!sound` in chat or `sound` in the player console to toggle personal announcements. Non-default preferences are saved atomically by SteamID64 in `player_preferences.json`.
+- Set `chat_prefix_marker` (e.g. `"<prefix>"`) to use the prefix supplied by `imomoe_chat_prefix` in chat. Without the setting or an available prefix, and in the player console, only the toggle result is shown.
 
 ---
 

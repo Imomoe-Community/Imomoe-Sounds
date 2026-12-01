@@ -25,7 +25,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-      "description": "Marker used before !sound replies; omitted leaves replies unprefixed."
+      "description": "Set to use the shared prefix for !sound chat replies; omit for plain replies."
     },
     "announcements": {
       "type": "object",
@@ -177,7 +177,7 @@
         },
         "events": {
           "type": "string",
-          "pattern": "^soundevents/(?!.*(?:^|/)\\.{1,2}/)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.vsndevts$"
+          "pattern": "^soundevents/(?:(?!\\.{1,2}/)[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.vsndevts$"
         },
         "resources": {
           "type": "object",
@@ -186,7 +186,7 @@
           },
           "additionalProperties": {
             "type": "string",
-            "pattern": "^sounds/(?!.*(?:^|/)\\.{1,2}/)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.vsnd$"
+            "pattern": "^sounds/(?:(?!\\.{1,2}/)[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.vsnd$"
           }
         }
       },

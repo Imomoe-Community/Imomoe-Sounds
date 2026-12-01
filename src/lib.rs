@@ -640,52 +640,55 @@ fn steam_id(slot: i32) -> Option<u64> {
     (id != 0).then_some(id)
 }
 
-fn reply(slot: i32, context: ConCommandContext, chinese: String, english: String) {
-    let language = s2sdk::GetClientLanguageCode(slot);
-    let msg = if language.as_str().starts_with("zh") {
-        chinese
-    } else {
-        english
-    };
-    let marker = with_state(|state| state.playback.config.chat_prefix_marker.clone()).flatten();
-    let msg = chat_prefix::for_reply(slot, context, marker.as_deref(), &msg);
-    s2sdk::ReplyToCommand(context, slot, &Str::from_str(&msg));
-}
-
 unsafe extern "C" fn on_sound_command(
     slot: i32,
     context: ConCommandContext,
     _: &Arr<Str>,
 ) -> ResultType {
     boundary("!sound", ResultType::Continue, || {
-        let Some(steam) = steam_id(slot) else {
-            return ResultType::Continue;
-        };
-        let Some((enabled, save)) = with_state(|state| state.preferences.toggle(steam)) else {
-            return ResultType::Continue;
-        };
-        if let Err(error) = &save {
-            plugify::error!(
-                "imomoe_sounds: cannot save player_preferences.json: {}",
-                error
-            );
-        }
-        let (zh, en) = if enabled {
-            ("已开启播报音效", "Announcements enabled.")
-        } else {
-            ("已关闭播报音效", "Announcements muted.")
-        };
-        let (zh, en) = if save.is_ok() {
-            (zh.to_owned(), en.to_owned())
-        } else {
-            (
-                format!("{zh}（本次会话；保存失败）"),
-                format!("{en} (this session; saving failed)"),
-            )
-        };
-        reply(slot, context, zh, en);
-        ResultType::Handled
+        toggle_sound(slot, context)
     })
+}
+
+fn toggle_sound(slot: i32, context: ConCommandContext) -> ResultType {
+    let Some(steam) = steam_id(slot) else {
+        return ResultType::Continue;
+    };
+    let Some(((enabled, save), prefix_replies)) = with_state(|state| {
+        (
+            state.preferences.toggle(steam),
+            state.playback.config.prefix_sound_replies,
+        )
+    }) else {
+        return ResultType::Continue;
+    };
+    let mut message = if context == ConCommandContext::Chat && prefix_replies {
+        chat_prefix::draw().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let chinese = s2sdk::GetClientLanguageCode(slot)
+        .as_str()
+        .starts_with("zh");
+    message.push_str(match (chinese, enabled) {
+        (true, true) => "已开启播报音效",
+        (true, false) => "已关闭播报音效",
+        (false, true) => "Announcements enabled.",
+        (false, false) => "Announcements muted.",
+    });
+    if let Err(error) = save {
+        plugify::error!(
+            "imomoe_sounds: cannot save player_preferences.json: {}",
+            error
+        );
+        message.push_str(if chinese {
+            "（本次会话；保存失败）"
+        } else {
+            " (this session; saving failed)"
+        });
+    }
+    s2sdk::ReplyToCommand(context, slot, &Str::from_str(&message));
+    ResultType::Handled
 }
 
 fn player_slot(event: usize, key: &str) -> i32 {
@@ -1301,7 +1304,7 @@ mod tests {
         assert!(!replaces_round_start(None, Some(12)));
     }
 
-    fn with_death_test_state(config: &str, test: impl FnOnce()) {
+    pub(super) fn with_player_test_state(config: &str, test: impl FnOnce()) {
         let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         crate::test_support::init_plugify_values();
 
@@ -1351,7 +1354,7 @@ mod tests {
 
     #[test]
     fn dispatch_death_batch_supports_exclusive_and_stacked_modes_with_actor_sequential() {
-        with_death_test_state(
+        with_player_test_state(
             r#"{"announcements":{
                 "first_blood":{"clips":["FB"]},
                 "combo":{"2":{"clips":["C2"]}},
@@ -1451,7 +1454,7 @@ mod tests {
             Str::from_str("ak47")
         }
 
-        with_death_test_state(
+        with_player_test_state(
             r#"{"shutdown_min_streak":2,
             "weapons":{"ak47":{"order":"sequential","clips":["G1","G2","G3","G4","G5","G6"]}},
             "announcements":{

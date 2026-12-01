@@ -3,7 +3,7 @@
   // Copy this file to sounds.jsonc in Plugify's configs/imomoe_sounds/ directory (keep schemas/).
   "enabled_by_default": true,
   "shutdown_min_streak": 3,
-  // Optional marker inserted before !sound replies when imomoe_chat_prefix is loaded; omit for unprefixed replies.
+  // Use the shared chat prefix for !sound replies. Omit for plain replies.
   "chat_prefix_marker": "<prefix>",
 
   // Uncomment and configure this section only when using a custom Workshop sound pack (also add the ID to s2_extra_addons).

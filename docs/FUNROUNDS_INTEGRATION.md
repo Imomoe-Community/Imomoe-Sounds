@@ -14,7 +14,7 @@
 
 - **模式开局 BGM**：在 FunRounds 模式配置中声明 `round_bgm_cue = "funrounds.flavor.<名称>"`（可在 `[defaults]` 统一设置，并在个别模式下设为 `false` 清除）。该 Cue 须对应非空间音轨；当 `BroadcastRoundStartCue` 在同 Tick 成功发出模式 BGM 时，Sounds 会跳过默认的 `announcements.round_start` 播报；若模式 Cue 不可用或未发出则保留默认播报。
 - **幽灵呼吸与空间距**：FunRounds 负责配置 `breath_interval`（若需关闭呼吸请将 `breath_interval` 设为 `0.0`）与 `breath_distance` 等节拍与距离上限；实际发声距离上限取玩法侧 `distance_cap`（非零时）与 `sounds.jsonc` 中 `distance` 的较小值。
-- **聊天前缀**：配置 `chat_prefix_marker`（如 `"<prefix>"` 或 `"{prefix}"`）后，Sounds 会在 `!sound` 聊天回复前拼接标记；若安装 `imomoe_chat_prefix` 则替换为实际前缀，缺失时自动清理标记与相邻空格。控制台回复始终不输出标记及控制色。
+- **聊天前缀**：设置 `chat_prefix_marker`（如 `"<prefix>"`）后，`!sound` 在聊天中使用 `imomoe_chat_prefix` 提供的前缀。未设置、前缀不可用或从玩家控制台执行 `sound` 时，只显示正文。
 
 ---
 
@@ -78,7 +78,7 @@ This document defines the configuration contract between `imomoe_sounds` and `fu
 
 - **Opening Mode BGM**: Set `round_bgm_cue = "funrounds.flavor.<name>"` in FunRounds (or in `[defaults]`, disabled per mode with `false`). When `BroadcastRoundStartCue` emits on a tick, Sounds suppresses the default `announcements.round_start`; if unavailable or unemitted, default `round_start` plays.
 - **Ghost Breathing & Distance**: FunRounds sets `breath_interval` (`0.0` disables) and `breath_distance`; effective spatial distance uses `min(distance_cap, sounds_config.distance)` when `distance_cap > 0`.
-- **Chat Prefix**: Configure `chat_prefix_marker` (e.g. `"<prefix>"` or `"{prefix}"`); Sounds prepends `imomoe_chat_prefix` when present and strips the marker cleanly when absent. Console replies stay plain text.
+- **Chat prefix**: Set `chat_prefix_marker` (e.g. `"<prefix>"`) to use the prefix supplied by `imomoe_chat_prefix` for `!sound` in chat. If either is absent, or the player runs `sound` in the console, only the reply body is shown.
 
 ---
 
