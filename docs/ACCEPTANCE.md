@@ -56,6 +56,7 @@
 | T 队启动自爆（`!sound` 关闭） | 正常倒计时先响警告，爆炸时停止警告并播放爆炸声；倒计时内被提前击杀时警告立即停止，且之后不会出现延迟爆炸声。 |
 | 卸载/缺少 `imomoe_sounds` 启动 | 换图与退出无报错或悬挂句柄；无音效插件时 FunRounds 幽灵、自爆等玩法正常运行。 |
 | 真人进服（`actor` / `all`）与 BOT 加入 | 仅按受众向未静音的真人播报；BOT 加入不触发 `join_server`。 |
+| 自动开局、冻结结束和公共回合结束配 `"audience": "actor"` | 未静音玩家和 CSTV 可收到播报；已静音玩家与普通 BOT 不收。显式 `PlayCue` 仍只发给指定且未静音的玩家。 |
 | 配置 `round_end.ct` / `t` / `draw` 与公共 `round_end` | 各胜负结果播放对应列表；省略结果键或配置未挂载的唯一工坊音轨时使用公共列表；显式 `clips: []` 保持静音。 |
 | 安装与卸载 `imomoe_chat_prefix` | 已安装时 `!sound` 聊天回复带彩色前缀，卸载或缺失时仅显示正文；控制台回复始终无标记与控制色。 |
 
@@ -113,5 +114,6 @@ Follow [Workshop Guide](WORKSHOP.md#english) to add the addon ID to `s2_extra_ad
 | T suicide bomber (`!sound` off) | Countdown warning plays; explosion stops warning and plays boom; early kill stops warning immediately with no delayed boom. |
 | Unload / run without `imomoe_sounds` | Map change and shutdown produce no errors or dangling handles; FunRounds gameplay runs normally without Sounds. |
 | Human `join_server` (`actor` / `all`) vs BOT join | Announces only to unmuted humans per audience; bots never trigger `join_server`. |
+| Automatic round start, freeze end, and shared round end with `"audience": "actor"` | Unmuted players and CSTV receive the announcement; muted players and ordinary bots do not. An explicit `PlayCue` still targets only the named unmuted player. |
 | `round_end.ct` / `t` / `draw` vs shared `round_end` | Matches winner/draw routes. A missing key or a result with only an unmounted Workshop clip falls back to `round_end`; an explicit `clips: []` stays silent. |
 | `imomoe_chat_prefix` loaded vs absent | `!sound` chat reply prepends colored prefix when loaded and plain body when absent; console reply stays plain text. |

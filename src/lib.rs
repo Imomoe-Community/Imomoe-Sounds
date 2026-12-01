@@ -586,7 +586,7 @@ unsafe extern "C" fn on_game_frame(_: bool, _: bool, _: bool) {
         // A dead or departed actor may still own part of the batch.
         with_state(|state| state.playback.finish_actor_resets_before(current_tick));
         if play_round_start {
-            dispatch(["round_start"], Target::Event(None));
+            dispatch(["round_start"], Target::All);
         }
     });
 }
@@ -830,7 +830,7 @@ fn announce_death(event: usize) {
     })
     .flatten();
     if let Some(cue) = immediate {
-        dispatch([cue], Target::Event(Some(victim)));
+        dispatch([cue], Target::Event(victim));
     }
 }
 
@@ -859,7 +859,7 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
                 with_state(|state| state.pending_round_start = Some(tick));
             }
             "round_freeze_end" => {
-                dispatch(["freeze_end"], Target::Event(None));
+                dispatch(["freeze_end"], Target::All);
             }
             "round_end" => {
                 let specific =
@@ -870,10 +870,7 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
                     } else {
                         None
                     };
-                dispatch(
-                    specific.into_iter().chain(["round_end"]),
-                    Target::Event(None),
-                );
+                dispatch(specific.into_iter().chain(["round_end"]), Target::All);
             }
             "player_connect_full" => {
                 let slot = player_slot(event, "userid");
@@ -881,12 +878,12 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
                     && s2sdk::IsClientInGame(slot)
                     && !s2sdk::IsFakeClient(slot)
                 {
-                    dispatch(["join_server"], Target::Event(Some(slot)));
+                    dispatch(["join_server"], Target::Event(slot));
                 }
             }
             "player_death" => announce_death(event),
             "round_mvp" => {
-                dispatch(["mvp"], Target::Event(Some(player_slot(event, "userid"))));
+                dispatch(["mvp"], Target::Event(player_slot(event, "userid")));
             }
             "player_disconnect" => {
                 let slot = player_slot(event, "userid");
@@ -915,14 +912,20 @@ pub extern "C" fn PlayCue(cue: &Str, slot: i32) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn BroadcastCue(cue: &Str, team: i32) -> bool {
     boundary("BroadcastCue", false, || {
-        dispatch([cue.as_str()], Target::Team(team))
+        let target = match team {
+            0 => Target::All,
+            2 => Target::Team(CSTeam::T),
+            3 => Target::Team(CSTeam::CT),
+            _ => return false,
+        };
+        dispatch([cue.as_str()], target)
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn BroadcastRoundStartCue(cue: &Str) -> bool {
     boundary("BroadcastRoundStartCue", false, || {
-        let played = dispatch([cue.as_str()], Target::Team(0));
+        let played = dispatch([cue.as_str()], Target::All);
         if played {
             let tick = s2sdk::GetGameTickCount();
             with_state(|state| state.special_round_bgm_tick = Some(tick));
@@ -1136,7 +1139,13 @@ mod tests {
     }
 
     #[test]
-    fn connect_and_round_results_follow_audience_mute_and_configured_fallback() {
+    fn automatic_round_cues_play_to_all_and_player_cues_preserve_their_audience() {
+        unsafe extern "C" fn unavailable_schema(_: &Str, _: &Str) -> i32 {
+            -1
+        }
+        unsafe extern "C" fn tick() -> i32 {
+            42
+        }
         let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         crate::test_support::init_plugify_values();
         unsafe {
@@ -1147,6 +1156,8 @@ mod tests {
             s2sdk::__s2sdk_GetClientSteamID64 = Some(steam_id);
             s2sdk::__s2sdk_GetEventPlayerSlot = Some(event_slot);
             s2sdk::__s2sdk_GetEventInt = Some(event_int);
+            s2sdk::__s2sdk_GetSchemaOffset = Some(unavailable_schema);
+            s2sdk::__s2sdk_GetGameTickCount = Some(tick);
             s2sdk::__s2sdk_EntIndexToEntHandle = Some(entity_handle);
             s2sdk::__s2sdk_EmitSoundToClient = Some(emit);
         }
@@ -1154,7 +1165,9 @@ mod tests {
         let config = Config::parse(
             r#"{"announcements":{
             "join_server":{"audience":"actor","clips":["Join"]},
-            "round_end":{"clips":["Generic"]},
+            "round_start":{"audience":"actor","clips":["Start"]},
+            "freeze_end":{"audience":"actor","clips":["Freeze"]},
+            "round_end":{"audience":"actor","clips":["Generic"]},
             "round_end.ct":{"clips":["CT"]},
             "round_end.t":{"clips":[]}
         }}"#,
@@ -1190,6 +1203,24 @@ mod tests {
         fire("player_connect_full", 13); // BOT.
         fire("player_connect_full", 14); // Disconnected slot.
         assert_eq!(*EMISSIONS.lock().unwrap(), [("Join".into(), vec![0])]);
+
+        EMISSIONS.lock().unwrap().clear();
+        fire("round_start", 1);
+        assert!(EMISSIONS.lock().unwrap().is_empty()); // Defer for a possible mode BGM.
+        unsafe { on_game_frame(false, false, false) };
+        fire("round_freeze_end", 1);
+        fire("round_end", 1011); // Missing result uses the common round cue.
+        assert!(PlayCue(&Str::from_str("round_end"), 0));
+        assert!(!PlayCue(&Str::from_str("round_end"), 1)); // Still muted.
+        assert_eq!(
+            *EMISSIONS.lock().unwrap(),
+            [
+                ("Start".into(), vec![0, 2]),
+                ("Freeze".into(), vec![0, 2]),
+                ("Generic".into(), vec![0, 2]),
+                ("Generic".into(), vec![0]),
+            ]
+        );
 
         let all = Config::parse(
             r#"{"announcements":{
@@ -1254,6 +1285,8 @@ mod tests {
             s2sdk::__s2sdk_GetClientSteamID64 = None;
             s2sdk::__s2sdk_GetEventPlayerSlot = None;
             s2sdk::__s2sdk_GetEventInt = None;
+            s2sdk::__s2sdk_GetSchemaOffset = None;
+            s2sdk::__s2sdk_GetGameTickCount = None;
             s2sdk::__s2sdk_EntIndexToEntHandle = None;
             s2sdk::__s2sdk_EmitSoundToClient = None;
         }

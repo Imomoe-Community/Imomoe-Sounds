@@ -30,7 +30,7 @@ flowchart TD
 
 选择结果在同一次触发中共享；个人设置只决定是否接收，不改变选中的曲目。全服受众包括真人观察者与 CSTV；T／CT 阵营的假客户端不参与。空间播报对存活玩家按本人位置限距，对阵亡玩家和观察者仅在第一人称观战时按当前目标位置限距；漫游、追踪视角和无效目标不接收。观察服务 Schema 偏移每张地图验证并缓存。世界播报和空间发声使用不同的实体来源，战术 cue 无法通过世界播报接口触发。
 
-`player_connect_full` 跳过 BOT 并按 `join_server` 的 actor/all 受众及个人偏好播报。`round_end` 按 winner 选择 CT、T；无胜方且 reason 为 Draw（10）时选平局键，GameStart 等其他原因使用公共 `round_end`。结果键未配置或资源均不可用时也使用公共键，显式空列表保持静音。裁剪的 S2SDK 若缺少 `GetEventInt`，启动时记录提示并沿用公共键；其他播报仍可用。
+`player_connect_full` 跳过 BOT 并按 `join_server` 的 actor/all 受众及个人偏好播报。自动触发的 `round_start`、`freeze_end` 和 `round_end` 没有事件本人，配置为 `actor` 时仍向符合收听条件的全服听众播报；定向调用 `PlayCue` 仍只发给指定玩家。`round_end` 按 winner 选择 CT、T；无胜方且 reason 为 Draw（10）时选平局键，GameStart 等其他原因使用公共 `round_end`。结果键未配置或资源均不可用时也使用公共键，显式空列表保持静音。裁剪的 S2SDK 若缺少 `GetEventInt`，启动时记录提示并沿用公共键；其他播报仍可用。
 
 Sounds 将普通 `round_start` 播报延到下一帧；配对的 FunRounds 通过 `BroadcastRoundStartCue` 提交模式 BGM。同 tick 成功发出模式 BGM 时跳过默认播报；曲目不可用或没有成功发出时保留默认播报。通用 `BroadcastCue` 不参与这项裁决。
 
@@ -74,6 +74,7 @@ flowchart TD
 - Multiple deaths from the same attacker in one tick queue and resolve on the next `OnGameFrame`, ordered by `first_blood` → `combo.N` → `streak.N` → `streak_shutdown` → `weapons.<name>` → `headshot_streak.N` → `headshot` → `kill` → `teamkill`. ConVar `imomoe_sounds_exclusive` (`1` default) emits only the top candidate; `0` emits up to one per dimension; all counters advance in both modes.
 - Each group of candidates skips missing or unavailable entries and stops at an explicit empty playlist. In layered mode, silence or no eligible listeners in one dimension does not affect the others.
 - Global broadcasts include human spectators and CSTV while excluding T/CT bots. Spatial cues filter alive players by self position and dead/spectating players only in first-person mode by spectated target position.
+- Automatic `round_start`, `freeze_end`, and `round_end` use the all audience even with `"audience": "actor"` because these events have no actor. `PlayCue` still targets only the specified player.
 - `round_start` defers one frame so `BroadcastRoundStartCue` can suppress the default track if a mode BGM emits on that tick.
 - `round_end` tries the specific result cue before the common one, using the same missing, unavailable, and explicit mute rules.
 

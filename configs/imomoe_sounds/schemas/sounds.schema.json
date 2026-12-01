@@ -59,16 +59,20 @@
           }
         },
         "first_blood": {
-          "$ref": "#/$defs/playlist"
+          "$ref": "#/$defs/playlist",
+          "description": "The automatic first-blood announcement always uses the all audience."
         },
         "round_start": {
-          "$ref": "#/$defs/playlist"
+          "$ref": "#/$defs/playlist",
+          "description": "Automatic round start plays to all eligible listeners, even if audience is actor."
         },
         "freeze_end": {
-          "$ref": "#/$defs/playlist"
+          "$ref": "#/$defs/playlist",
+          "description": "Automatic freeze end plays to all eligible listeners, even if audience is actor."
         },
         "round_end": {
-          "$ref": "#/$defs/playlist"
+          "$ref": "#/$defs/playlist",
+          "description": "The shared automatic round-end cue plays to all eligible listeners, even if audience is actor."
         },
         "round_end.ct": {
           "$ref": "#/$defs/round_result"

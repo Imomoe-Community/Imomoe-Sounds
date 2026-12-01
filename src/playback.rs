@@ -16,10 +16,11 @@ use std::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
-    Event(Option<i32>),
+    Event(i32),
     Combat(Actor),
     Client(i32),
-    Team(i32),
+    All,
+    Team(CSTeam),
     Spatial {
         source: i32,
         distance_cap: f32,
@@ -44,7 +45,7 @@ impl Target {
 
     fn event_actor(self, playback: &Playback) -> Option<i32> {
         match self {
-            Self::Event(slot) => slot,
+            Self::Event(slot) => Some(slot),
             Self::Combat(actor) if playback.actor(actor.slot) == actor => Some(actor.slot),
             _ => None,
         }
@@ -53,11 +54,9 @@ impl Target {
     fn cursor_scope(self, playback: &Playback) -> CursorScope {
         match self {
             Self::Combat(actor) => CursorScope::Actor(actor),
-            Self::Event(Some(slot)) | Self::Client(slot) => {
-                CursorScope::Actor(playback.actor(slot))
-            }
+            Self::Event(slot) | Self::Client(slot) => CursorScope::Actor(playback.actor(slot)),
             Self::Spatial { source, .. } => CursorScope::Entity(source),
-            Self::Event(None) | Self::Team(_) => CursorScope::Global,
+            Self::All | Self::Team(_) => CursorScope::Global,
         }
     }
 }
@@ -382,9 +381,7 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
         return false;
     };
     let team = match target {
-        Target::Team(2) => Some(CSTeam::T),
-        Target::Team(3) => Some(CSTeam::CT),
-        Target::Team(value) if value != 0 => return false,
+        Target::Team(team) => Some(team),
         _ => None,
     };
     let spatial = if let Target::Spatial {
