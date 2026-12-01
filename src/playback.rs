@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use crate::{
+    Actor,
     playlist::{Audience, Config, Order, Playlist, clip_available},
     s2sdk, with_state,
 };
@@ -16,6 +17,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
     Event(Option<i32>),
+    Combat(Actor),
     Client(i32),
     Team(i32),
     Spatial {
@@ -30,17 +32,30 @@ impl Target {
         matches!(self, Self::Spatial { tactical: true, .. })
     }
 
-    fn audience(self, audience: Audience) -> Option<i32> {
+    fn audience(self, audience: Audience, event_actor: Option<i32>) -> Option<i32> {
         match self {
-            Self::Event(actor) if audience == Audience::Actor => Some(actor.unwrap_or(-1)),
+            Self::Event(_) | Self::Combat(_) if audience == Audience::Actor => {
+                Some(event_actor.unwrap_or(-1))
+            }
             Self::Client(slot) => Some(slot),
             _ => None,
         }
     }
 
-    fn cursor_scope(self) -> CursorScope {
+    fn event_actor(self, playback: &Playback) -> Option<i32> {
         match self {
-            Self::Event(Some(actor)) | Self::Client(actor) => CursorScope::Actor(actor),
+            Self::Event(slot) => slot,
+            Self::Combat(actor) if playback.actor(actor.slot) == actor => Some(actor.slot),
+            _ => None,
+        }
+    }
+
+    fn cursor_scope(self, playback: &Playback) -> CursorScope {
+        match self {
+            Self::Combat(actor) => CursorScope::Actor(actor),
+            Self::Event(Some(slot)) | Self::Client(slot) => {
+                CursorScope::Actor(playback.actor(slot))
+            }
             Self::Spatial { source, .. } => CursorScope::Entity(source),
             Self::Event(None) | Self::Team(_) => CursorScope::Global,
         }
@@ -50,13 +65,12 @@ impl Target {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum CursorScope {
     Global,
-    Actor(i32),
+    Actor(Actor),
     Entity(i32),
 }
 
-#[derive(Clone, Copy)]
-enum Listener {
-    Player(u64),
+enum ListenerKind {
+    Player,
     Cstv,
 }
 
@@ -70,7 +84,8 @@ pub(crate) struct Playback {
     pub config: Arc<Config>,
     pub mounted: BTreeSet<String>,
     next: HashMap<(CursorScope, String), usize>,
-    actor_death_ticks: HashMap<i32, i32>,
+    actor_generations: HashMap<i32, u64>,
+    actor_reset_ticks: HashMap<Actor, i32>,
     rng: StdRng,
     tracks: Tracks,
 }
@@ -81,7 +96,8 @@ impl Playback {
             config: Arc::new(config),
             mounted: BTreeSet::new(),
             next: HashMap::new(),
-            actor_death_ticks: HashMap::new(),
+            actor_generations: HashMap::new(),
+            actor_reset_ticks: HashMap::new(),
             rng: StdRng::try_from_rng(&mut rand::rngs::SysRng)?,
             tracks: Tracks::default(),
         })
@@ -98,36 +114,60 @@ impl Playback {
 
     pub fn reset_map(&mut self) {
         self.next.clear();
-        self.actor_death_ticks.clear();
+        self.actor_generations.clear();
+        self.actor_reset_ticks.clear();
         self.mounted.clear();
         self.tracks = Tracks::default();
     }
 
-    pub fn forget_actor(&mut self, slot: i32) {
-        self.actor_death_ticks.remove(&slot);
-        if !self.next.is_empty() {
+    pub fn actor(&self, slot: i32) -> Actor {
+        Actor {
+            slot,
+            generation: self
+                .actor_generations
+                .get(&slot)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn actor_disconnected(&mut self, actor: Actor, last_batch: Option<i32>) {
+        self.actor_generations
+            .insert(actor.slot, actor.generation + 1);
+        if let Some(tick) = last_batch {
+            // The disconnected actor can still own world cues, but no longer has a listener slot.
+            self.actor_reset_ticks.insert(actor, tick);
+        } else {
+            self.actor_reset_ticks.remove(&actor);
             self.next
-                .retain(|(scope, _), _| *scope != CursorScope::Actor(slot));
+                .retain(|(scope, _), _| *scope != CursorScope::Actor(actor));
         }
     }
 
     pub fn actor_died(&mut self, slot: i32, tick: i32) {
-        self.actor_death_ticks.insert(slot, tick);
+        self.actor_reset_ticks.insert(self.actor(slot), tick);
     }
 
-    pub fn finish_deaths_before(&mut self, tick: i32) {
-        if self.actor_death_ticks.is_empty() {
+    pub fn finish_actor_resets_before(&mut self, tick: i32) {
+        self.finish_actor_resets(|reset_tick| *reset_tick < tick);
+    }
+
+    pub fn cancel_pending_actor_resets(&mut self) {
+        self.finish_actor_resets(|_| true);
+    }
+
+    fn finish_actor_resets(&mut self, settled: impl Fn(&i32) -> bool) {
+        if self.actor_reset_ticks.is_empty() {
             return;
         }
         self.next.retain(|(scope, _), _| {
-            let CursorScope::Actor(slot) = scope else {
+            let CursorScope::Actor(actor) = scope else {
                 return true;
             };
-            self.actor_death_ticks
-                .get(slot)
-                .is_none_or(|death| *death >= tick)
+            !self.actor_reset_ticks.get(actor).is_some_and(&settled)
         });
-        self.actor_death_ticks.retain(|_, death| *death >= tick);
+        self.actor_reset_ticks
+            .retain(|_, reset_tick| !settled(reset_tick));
     }
 
     pub fn forget_entity(&mut self, handle: i32) {
@@ -275,7 +315,7 @@ pub(crate) fn stop_spatial(name: &str, source: i32) -> bool {
     event.is_some_and(|event| stop_if_valid(source, &event))
 }
 
-fn listener(slot: i32, team: Option<CSTeam>, include_cstv: bool) -> Option<Listener> {
+fn listener_kind(slot: i32, team: Option<CSTeam>, include_cstv: bool) -> Option<ListenerKind> {
     if !s2sdk::IsClientInGame(slot) {
         return None;
     }
@@ -283,16 +323,9 @@ fn listener(slot: i32, team: Option<CSTeam>, include_cstv: bool) -> Option<Liste
         return None;
     }
     if s2sdk::IsFakeClient(slot) {
-        return (include_cstv && s2sdk::IsClientSourceTV(slot)).then_some(Listener::Cstv);
+        return (include_cstv && s2sdk::IsClientSourceTV(slot)).then_some(ListenerKind::Cstv);
     }
-    Some(Listener::Player(s2sdk::GetClientSteamID64(slot)))
-}
-
-fn receives(listener: Listener, tactical: bool, enabled: impl FnOnce(u64) -> bool) -> bool {
-    match listener {
-        Listener::Player(steam) if !tactical => enabled(steam),
-        _ => true,
-    }
+    Some(ListenerKind::Player)
 }
 
 fn near(source: Vec3, target: Vec3, distance: f32) -> bool {
@@ -324,29 +357,34 @@ fn finish_prepared_event(
 }
 
 pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Target) -> bool {
-    dispatch_selected(names, target).is_some()
-}
-
-pub(crate) fn dispatch_selected<'a>(
-    names: impl IntoIterator<Item = &'a str>,
-    target: Target,
-) -> Option<String> {
     // Check lifecycle/thread before touching any SDK binding.
-    let (config, observer_pawn_offset, life_state_offset, observer_schema) = with_state(|state| {
+    let Some((
+        config,
+        observer_pawn_offset,
+        life_state_offset,
+        observer_schema,
+        event_actor,
+        scope,
+    )) = with_state(|state| {
         state.live.then(|| {
             (
                 state.playback.config.clone(),
                 state.observer_pawn_offset,
                 state.life_state_offset,
                 state.observer_schema,
+                target.event_actor(&state.playback),
+                target.cursor_scope(&state.playback),
             )
         })
     })
-    .flatten()?;
+    .flatten()
+    else {
+        return false;
+    };
     let team = match target {
         Target::Team(2) => Some(CSTeam::T),
         Target::Team(3) => Some(CSTeam::CT),
-        Target::Team(value) if value != 0 => return None,
+        Target::Team(value) if value != 0 => return false,
         _ => None,
     };
     let spatial = if let Target::Spatial {
@@ -356,13 +394,12 @@ pub(crate) fn dispatch_selected<'a>(
     } = target
     {
         if !distance_cap.is_finite() || distance_cap < 0.0 || !s2sdk::IsValidEntHandle(source) {
-            return None;
+            return false;
         }
         Some((source, distance_cap))
     } else {
         None
     };
-    let max = s2sdk::GetMaxClients();
     for name in names {
         let Some(list) = config.playlists.get(name) else {
             continue;
@@ -374,7 +411,7 @@ pub(crate) fn dispatch_selected<'a>(
 
         // An explicitly empty playlist mutes this event, including its lower-priority cues.
         if list.clips.is_empty() {
-            return None;
+            return false;
         }
 
         // Select the highest-priority configured, available playlist before applying
@@ -389,14 +426,18 @@ pub(crate) fn dispatch_selected<'a>(
             continue;
         }
 
-        let audience = target.audience(if name == "first_blood" {
-            Audience::All
-        } else {
-            list.audience
-        });
+        let audience = target.audience(
+            if name == "first_blood" {
+                Audience::All
+            } else {
+                list.audience
+            },
+            event_actor,
+        );
+        let max = s2sdk::GetMaxClients();
         let slots = match audience {
             Some(slot) if (0..max).contains(&slot) => slot..slot + 1,
-            Some(_) => return None,
+            Some(_) => return false,
             None => 0..max,
         };
         let origin = spatial.and_then(|(entity, requested)| {
@@ -405,9 +446,12 @@ pub(crate) fn dispatch_selected<'a>(
         });
         let listeners: Vec<_> = slots
             .filter_map(|slot| {
-                let listener = listener(slot, team, audience.is_none() && team.is_none())?;
+                if let ListenerKind::Cstv =
+                    listener_kind(slot, team, audience.is_none() && team.is_none())?
+                {
+                    return Some((slot, None));
+                }
                 if let Some((source, distance)) = origin
-                    && !matches!(listener, Listener::Cstv)
                     && crate::listener_origin(
                         slot,
                         observer_pawn_offset,
@@ -418,39 +462,41 @@ pub(crate) fn dispatch_selected<'a>(
                 {
                     return None;
                 }
-                Some((slot, listener))
+                Some((slot, (!tactical).then(|| s2sdk::GetClientSteamID64(slot))))
             })
             .collect();
-        let recipients = with_state(|state| {
+        let Some((recipients, prepared)) = with_state(|state| {
             let recipients: Vec<_> = listeners
                 .into_iter()
-                .filter_map(|(slot, listener)| {
-                    receives(listener, tactical, |id| state.preferences.enabled(id)).then_some(slot)
+                .filter_map(|(slot, account)| {
+                    account
+                        .is_none_or(|id| state.preferences.enabled(id))
+                        .then_some(slot)
                 })
                 .collect();
-            recipients
-        })
-        .unwrap_or_default();
-        let prepared = with_state(|state| {
-            state.playback.prepare_event(
+            let prepared = state.playback.prepare_event(
                 name,
                 list,
                 !recipients.is_empty(),
                 spatial.map(|(source, _)| source),
-                target.cursor_scope(),
-            )
-        })?;
-        let event = finish_prepared_event(
+                scope,
+            );
+            (recipients, prepared)
+        }) else {
+            return false;
+        };
+        let Some(event) = finish_prepared_event(
             prepared,
             spatial.map(|(source, _)| source),
             |source, event| {
                 stop_if_valid(source, event);
             },
-        )?;
+        ) else {
+            return false;
+        };
 
-        let source = match spatial {
-            Some((source, _)) => source,
-            None => world()?,
+        let Some(source) = spatial.map(|(source, _)| source).or_else(world) else {
+            return false;
         };
         s2sdk::EmitSoundToClient(
             source,
@@ -465,14 +511,14 @@ pub(crate) fn dispatch_selected<'a>(
                     .playback
                     .tracks
                     .entity
-                    .insert((source, name.into()), event.clone());
+                    .insert((source, name.into()), event);
             } else if list.interruptible {
-                state.playback.tracks.world.insert(event.clone());
+                state.playback.tracks.world.insert(event);
             }
         });
-        return Some(event);
+        return true;
     }
-    None
+    false
 }
 
 #[cfg(test)]
@@ -511,14 +557,6 @@ mod tests {
         assert!(!playback.tactical_ready("missing"));
         playback.reset_map();
         assert!(!playback.tactical_ready("funrounds.tactical.breath"));
-    }
-
-    #[test]
-    fn player_mute_only_applies_to_non_tactical_human_listeners() {
-        assert!(receives(Listener::Player(42), false, |_| true));
-        assert!(!receives(Listener::Player(42), false, |_| false));
-        assert!(receives(Listener::Player(42), true, |_| false));
-        assert!(receives(Listener::Cstv, false, |_| false));
     }
 
     #[test]
@@ -572,39 +610,42 @@ mod tests {
         let config = playback.config.clone();
         let kill = &config.playlists["kill"];
         let breath = &config.playlists["funrounds.tactical.breath"];
+        let one = playback.actor(1);
+        let two = playback.actor(2);
 
         assert_eq!(
             playback
-                .prepare_event("kill", kill, true, None, CursorScope::Actor(1))
+                .prepare_event("kill", kill, true, None, CursorScope::Actor(one))
                 .0
                 .as_deref(),
             Some("K1")
         );
         assert_eq!(
             playback
-                .prepare_event("kill", kill, true, None, CursorScope::Actor(2))
+                .prepare_event("kill", kill, true, None, CursorScope::Actor(two))
                 .0
                 .as_deref(),
             Some("K1")
         );
         assert_eq!(
             playback
-                .prepare_event("kill", kill, true, None, CursorScope::Actor(1))
+                .prepare_event("kill", kill, true, None, CursorScope::Actor(one))
                 .0
                 .as_deref(),
             Some("K2")
         );
-        playback.forget_actor(1);
+        playback.actor_disconnected(one, None);
+        let replacement = playback.actor(1);
         assert_eq!(
             playback
-                .prepare_event("kill", kill, true, None, CursorScope::Actor(1))
+                .prepare_event("kill", kill, true, None, CursorScope::Actor(replacement))
                 .0
                 .as_deref(),
             Some("K1")
         );
         assert_eq!(
             playback
-                .prepare_event("kill", kill, true, None, CursorScope::Actor(2))
+                .prepare_event("kill", kill, true, None, CursorScope::Actor(two))
                 .0
                 .as_deref(),
             Some("K2")
@@ -637,7 +678,7 @@ mod tests {
             Some("B1")
         );
         playback.actor_died(1, 10);
-        playback.finish_deaths_before(11);
+        playback.finish_actor_resets_before(11);
         playback.forget_entity(100);
         assert_eq!(
             playback

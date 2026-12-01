@@ -39,8 +39,8 @@ cargo build --release --locked
    - 暴露给游戏引擎或 Plugify 的外部 C ABI 入口（`start`、`end`、`PlayCue` 及事件回调）必须使用 `catch_unwind` / `boundary` 拦截 panic，所有引擎调用必须在游戏主线程执行。
    - External C ABI entry points must catch panics with `catch_unwind` / `boundary`, and engine calls must execute on the game thread.
 2. **状态与生命周期契约 / State & Lifecycle**：
-   - 玩家断线清理该槽位连杀与防抖记录（个人偏好按 SteamID64 保留），换图重置播放游标与回合状态，卸载（`end`）精准注销所有命令、事件 Hook 与监听器。
-   - Clear per-slot streaks/cursors cleanly on disconnect, deletion, map end, and `end`, while retaining SteamID64 `!sound` preferences.
+   - 玩家断线后停止向原连接定向发声，并清理战斗计数；已入队的全服播报用原连接的游标结算，不影响复用该槽位的玩家。偏好按 SteamID64 保留。换图重置游标与回合状态；卸载（`end`）注销命令、事件 Hook 与监听器。
+   - Disconnect clears combat counters and invalidates the old private audience. Queued broadcasts settle with the old connection's cursor, separate from the slot's next occupant. SteamID64 preferences persist. Map changes reset cursors and round state; `end` unregisters commands, event hooks, and listeners.
 3. **配置与 S2SDK 绑定 / Config & Bindings**：
    - 配置解析采用严苛模型（`deny_unknown_fields`）；Workshop 资源在构建地图 Manifest 时逐图验证并预缓存，不维护每客户端原生回退表。
    - Enforce strict JSONC schemas (`deny_unknown_fields`) and per-map Workshop `ReadFileVPK` validation without per-client native fallback lists.

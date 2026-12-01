@@ -12,8 +12,8 @@
 
 ### FunRounds 玩法侧联动与前缀配置
 
-- **模式开局 BGM**：在 FunRounds 模式配置中声明 `round_bgm_cue = "funrounds.flavor.<名称>"`（可在 `[defaults]` 统一设置，并在个别模式下设为 `false` 清除）。该 Cue 须对应非空间音轨；当 `BroadcastRoundStartCue` 在同 Tick 成功发出模式 BGM 时，Sounds 会跳过默认的 `announcements.round_start` 播报；若模式 Cue 不可用或未发出则保留默认播报。
-- **幽灵呼吸与空间距**：FunRounds 负责配置 `breath_interval`（若需关闭呼吸请将 `breath_interval` 设为 `0.0`）与 `breath_distance` 等节拍与距离上限；实际发声距离上限取玩法侧 `distance_cap`（非零时）与 `sounds.jsonc` 中 `distance` 的较小值。
+- **模式开局 BGM**：在 FunRounds 的 JSONC 模式对象中写 `"round_bgm_cue": "funrounds.flavor.knife_round_start"`；要让多个模式共用它，就把这一项放在主配置的 `defaults` 对象中。单个模式可用 `"round_bgm_cue": false` 清除继承。对应的 Sounds 曲目必须是非空间音轨。同一 Tick 内模式 BGM 真正发出才会取代 `announcements.round_start`。
+- **幽灵呼吸**：在模式的 `visual.ghost` 对象中设置 `breath_interval`（秒，`0` 关闭呼吸）和 `breath_distance`。距离取玩法与 Sounds 曲目中已设置上限的较小值；玩法侧设为 `0` 表示只用曲目自身的距离设置。
 - **聊天前缀**：设置 `chat_prefix_marker`（如 `"<prefix>"`）后，`!sound` 在聊天中使用 `imomoe_chat_prefix` 提供的前缀。未设置、前缀不可用或从玩家控制台执行 `sound` 时，只显示正文。
 
 ---
@@ -32,7 +32,7 @@
 
 #### FunRounds 战术空间键（`funrounds.tactical.*`）
 
-所有战术键的完整调用名以 `funrounds.tactical.` 开头，必须配置 `"spatial": true`，受众固定为 `all` 且不受 `!sound` 个人静音控制：
+在 `sounds.jsonc` 的 `funrounds.tactical` 对象中填入玩法实际发出的短键名，配置 `"spatial": true`。战术音效面向范围内所有听众，不受 `!sound` 个人静音控制。以下是常用触发点；只添加一个新键不会让玩法主动播放它。
 
 | 战术键 | 触发场景 |
 | --- | --- |
@@ -46,16 +46,21 @@
 | `chicken_explosion`、`chicken_revenge` | 杀鸡爆炸、普通鸡复仇反伤 |
 | `c4_revenge_spawn`、`c4_revenge_explosion`、`c4_revenge_retire` | C4 复仇鸡出场、爆炸、击杀后隐退 |
 | `chicken_idle`、`chicken_panic` | 变鸡待机、受惊 |
+| `wood_build_toggle`、`wood_build_place`、`wood_build_complete` | 切换蓝图、放置、完工 |
+| `parry_block`、`parry_deflect`、`parry_fumble` | 刀格挡、反弹、失手 |
+| `weapon_charge_start`、`weapon_charge_fire` | 武器蓄力、击发的默认音效；玩法可指定其他 Cue |
 
 #### 受 `!sound` 控制的联动与播报键
+
+胜负结果的点号是键名的一部分：在 `announcements` 对象中写 `"round_end.ct": { "clips": [] }`，即可让 CT 胜利静音而不影响其他结果。
 
 | 配置键 | 触发与受众说明 |
 | --- | --- |
 | `announcements.combo.<N>` | `combo_window_seconds`（默认 `2.0`，`0` 关闭）时间窗内连续敌对击杀；支持 `audience` 为 `all` 或 `actor` |
-| `announcements.headshot_streak.<N>` | 回合内连续爆头（阵亡/换回合/断线重置）；未命中具体次数时回退通用 `headshot` 池 |
+| `announcements.headshot_streak.<N>` | 本回合本条命的第 N 次爆头击杀。普通击杀不中断计数；阵亡、换回合或断线时重置。未配该档时回退到 `headshot` |
 | `announcements.join_server` | 真人完成连接（跳过 BOT）；`audience` 可选 `actor` 或 `all` |
 | `announcements.round_end.ct`、`round_end.t`、`round_end.draw` | CT 胜、T 胜或无胜方且 reason 为 Draw（10）；受众固定为 `all` |
-| `announcements.round_end` | 未配置对应结果键时的公共回退；结果键设为空列表时静音 |
+| `announcements.round_end` | 结果键未配置，或其音轨在本图均不可用时，播放公共曲目；结果键显式设为 `"clips": []` 则保持静音 |
 | `funrounds.flavor.player_blind` | 被致盲玩家；必须为非空间音轨 |
 | `funrounds.flavor.regeneration` | 受到回血效果的玩家；必须为非空间音轨 |
 | `funrounds.flavor.<名称>` | 由模式 `round_bgm_cue` 指定的开局 BGM |
@@ -76,8 +81,8 @@ This document defines the configuration contract between `imomoe_sounds` and `fu
 
 ### Mode BGM, Breathing & Prefix Settings
 
-- **Opening Mode BGM**: Set `round_bgm_cue = "funrounds.flavor.<name>"` in FunRounds (or in `[defaults]`, disabled per mode with `false`). When `BroadcastRoundStartCue` emits on a tick, Sounds suppresses the default `announcements.round_start`; if unavailable or unemitted, default `round_start` plays.
-- **Ghost Breathing & Distance**: FunRounds sets `breath_interval` (`0.0` disables) and `breath_distance`; effective spatial distance uses `min(distance_cap, sounds_config.distance)` when `distance_cap > 0`.
+- **Opening mode BGM**: Put `"round_bgm_cue": "funrounds.flavor.knife_round_start"` in a FunRounds JSONC mode object, or in the main config's `defaults` object to share it across modes. Set `"round_bgm_cue": false` on a mode to clear the inherited cue. Use a non-spatial Sounds playlist. The mode BGM replaces `announcements.round_start` only if it actually plays on the same tick.
+- **Ghost breathing**: Set `breath_interval` (seconds; `0` disables breathing) and `breath_distance` in the mode's `visual.ghost` object. The smaller configured distance limit wins; a gameplay limit of `0` leaves the Sounds playlist's distance setting in effect.
 - **Chat prefix**: Set `chat_prefix_marker` (e.g. `"<prefix>"`) to use the prefix supplied by `imomoe_chat_prefix` for `!sound` in chat. If either is absent, or the player runs `sound` in the console, only the reply body is shown.
 
 ---
@@ -86,7 +91,7 @@ This document defines the configuration contract between `imomoe_sounds` and `fu
 
 #### Spatial Tactical Keys (`funrounds.tactical.*`)
 
-Require `"spatial": true`; always target `all` and ignore personal `!sound` muting:
+In `sounds.jsonc`, use the short key emitted by gameplay under `funrounds.tactical` and set `"spatial": true`. Tactical cues reach all listeners in range regardless of `!sound`. These are common triggers; adding a key does not create a gameplay trigger.
 
 | Key | Trigger |
 | --- | --- |
@@ -100,15 +105,20 @@ Require `"spatial": true`; always target `all` and ignore personal `!sound` muti
 | `chicken_explosion`, `chicken_revenge` | Chicken explosion / revenge damage |
 | `c4_revenge_spawn`, `c4_revenge_explosion`, `c4_revenge_retire` | C4 revenge chicken spawn / explosion / retire |
 | `chicken_idle`, `chicken_panic` | Chicken mode idle / panic |
+| `wood_build_toggle`, `wood_build_place`, `wood_build_complete` | Switch blueprint, place, finish building |
+| `parry_block`, `parry_deflect`, `parry_fumble` | Knife block, deflection, failed parry |
+| `weapon_charge_start`, `weapon_charge_fire` | Default cues for charging and firing; gameplay can select other cues |
 
 #### Preference-Controlled Keys (`!sound`)
+
+The dot in an outcome key is literal. For example, put `"round_end.ct": { "clips": [] }` inside `announcements` to mute CT wins without affecting other results.
 
 | Key | Trigger & Audience |
 | --- | --- |
 | `announcements.combo.<N>` | Hostile kills within `combo_window_seconds` (`all` or `actor`) |
-| `announcements.headshot_streak.<N>` | Consecutive headshots per round (falls back to `headshot`) |
+| `announcements.headshot_streak.<N>` | The Nth headshot kill in this life and round. Other kills do not interrupt the count; death, a new round, or disconnect resets it. Unconfigured counts fall back to `headshot`. |
 | `announcements.join_server` | Human full connect (`actor` or `all`, bots skipped) |
-| `announcements.round_end.ct`, `round_end.t`, `round_end.draw` | Winner/draw routed (`all`), falling back to `announcements.round_end` |
+| `announcements.round_end.ct`, `round_end.t`, `round_end.draw` | All listeners. A missing outcome key or one with no available tracks falls back to `announcements.round_end`; an explicit `"clips": []` stays silent. |
 | `funrounds.flavor.player_blind`, `regeneration`, `<name>` | Blinded player, regen player, and `round_bgm_cue` tracks (non-spatial) |
 
 > [!NOTE]

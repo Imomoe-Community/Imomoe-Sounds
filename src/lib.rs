@@ -42,6 +42,13 @@ const CVAR_CONFIG: &str = "imomoe/imomoe_sounds.cfg";
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+// A slot can be reused before a queued combat batch reaches playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Actor {
+    slot: i32,
+    generation: u64,
+}
+
 struct State {
     thread: ThreadId,
     playback: Playback,
@@ -528,92 +535,57 @@ unsafe extern "C" fn on_entity_deleted(handle: i32) {
     });
 }
 
-fn dispatch_death_batch(slot: i32, cues: &[String], exclusive: bool) -> (bool, bool) {
+fn dispatch_death_batch(actor: Actor, cues: &[String], exclusive: bool) {
+    let target = Target::Combat(actor);
     if exclusive {
-        if let Some(selected) =
-            playback::dispatch_selected(cues.iter().map(String::as_str), Target::Event(Some(slot)))
-        {
-            return (selected != "teamkill", selected == "teamkill");
-        }
-        return (false, false);
+        dispatch(cues.iter().map(String::as_str), target);
+        return;
     }
-    let mut emitted_enemy = false;
-    let mut emitted_teamkill = false;
-    let mut seen_dimensions = Vec::with_capacity(cues.len());
+    let mut groups: Vec<(_, Vec<&str>)> = Vec::new();
     for cue in cues {
         let dimension = combat::cue_dimension(cue);
-        if seen_dimensions.contains(&dimension) {
-            continue;
-        }
-        if playback::dispatch_selected([cue.as_str()], Target::Event(Some(slot))).is_some() {
-            seen_dimensions.push(dimension);
-            if cue == "teamkill" {
-                emitted_teamkill = true;
-            } else {
-                emitted_enemy = true;
-            }
+        if let Some((_, candidates)) = groups.iter_mut().find(|(group, _)| *group == dimension) {
+            candidates.push(cue);
+        } else {
+            groups.push((dimension, vec![cue]));
         }
     }
-    (emitted_enemy, emitted_teamkill)
+    for (_, candidates) in groups {
+        dispatch(candidates, target);
+    }
 }
 
 unsafe extern "C" fn on_game_frame(_: bool, _: bool, _: bool) {
     boundary("game frame", (), || {
-        let Some((batches, queued, exclusive, current_tick)) = with_state(|state| {
+        let Some((batches, play_round_start, exclusive, current_tick)) = with_state(|state| {
             let current_tick = s2sdk::GetGameTickCount();
-            let formal: Vec<_> = state
-                .combat
-                .take_pending_before(current_tick)
-                .into_iter()
-                .map(|batch| (false, batch))
-                .collect();
-            let warmup: Vec<_> = state
-                .warmup_combat
-                .take_pending_before(current_tick)
-                .into_iter()
-                .map(|batch| (true, batch))
-                .collect();
+            let mut batches = state.combat.take_pending_before(current_tick);
+            batches.extend(state.warmup_combat.take_pending_before(current_tick));
             let pending = state.pending_round_start.take();
             let replacement = replaces_round_start(pending, state.special_round_bgm_tick);
             if state.special_round_bgm_tick != pending {
                 state.special_round_bgm_tick = None;
             }
-            let exclusive = if valid_convar(state.exclusive_convar) {
+            let exclusive = if !batches.is_empty() && valid_convar(state.exclusive_convar) {
                 s2sdk::GetConVarBool(state.exclusive_convar)
             } else {
                 EXCLUSIVE_DEFAULT
             };
             (
-                formal.into_iter().chain(warmup).collect::<Vec<_>>(),
-                (pending.is_some(), replacement),
+                batches,
+                pending.is_some() && !replacement,
                 exclusive,
                 current_tick,
             )
         }) else {
             return;
         };
-        for (warmup, (slot, tick, cues)) in batches {
-            let had_teamkill = cues.iter().any(|cue| cue == "teamkill");
-            let (emitted_enemy, emitted_teamkill) = dispatch_death_batch(slot, &cues, exclusive);
-            if emitted_enemy || emitted_teamkill {
-                with_state(|state| {
-                    let combat = if warmup {
-                        &mut state.warmup_combat
-                    } else {
-                        &mut state.combat
-                    };
-                    if emitted_enemy {
-                        combat.emitted(slot, tick, true);
-                    }
-                    if emitted_teamkill || (emitted_enemy && had_teamkill) {
-                        combat.emitted_teamkill(slot, tick);
-                    }
-                });
-            }
+        for (actor, cues) in batches {
+            dispatch_death_batch(actor, &cues, exclusive);
         }
-        // The victim may still have a kill queued from the tick they died.
-        with_state(|state| state.playback.finish_deaths_before(current_tick));
-        if queued.0 && !queued.1 {
+        // A dead or departed actor may still own part of the batch.
+        with_state(|state| state.playback.finish_actor_resets_before(current_tick));
+        if play_round_start {
             dispatch(["round_start"], Target::Event(None));
         }
     });
@@ -810,18 +782,13 @@ fn replaces_round_start(pending: Option<i32>, replacement: Option<i32>) -> bool 
     pending.is_some_and(|tick| replacement == Some(tick))
 }
 
-fn round_result_cue(config: &Config, winner: i32, reason: i32) -> &'static str {
+fn round_result_cue(winner: i32, reason: i32) -> Option<&'static str> {
     // SDK CSRoundEndReason::Draw = 10; winner 1 also occurs at GameStart.
-    let specific = match (winner, reason) {
-        (2, _) => "round_end.t",
-        (3, _) => "round_end.ct",
-        (0 | 1, 10) => "round_end.draw",
-        _ => return "round_end",
-    };
-    if config.playlists.contains_key(specific) {
-        specific
-    } else {
-        "round_end"
+    match (winner, reason) {
+        (2, _) => Some("round_end.t"),
+        (3, _) => Some("round_end.ct"),
+        (0 | 1, 10) => Some("round_end.draw"),
+        _ => None,
     }
 }
 
@@ -840,17 +807,17 @@ fn announce_death(event: usize) {
             .is_some_and(|handle| handle as u16 != u16::MAX && s2sdk::GetConVarBool(handle));
     let weapon = s2sdk::GetEventString(event, &Str::from_str("weapon"));
     let headshot = s2sdk::GetEventBool(event, &Str::from_str("headshot"));
-    let death = classify(
-        victim,
-        team.map(|_| attacker),
-        same_team,
-        ffa,
-        weapon.as_str(),
-        headshot,
-    );
     let tick = s2sdk::GetGameTickCount();
     let game_time = f64::from(s2sdk::GetGameTime());
-    let Some((actor, names, cue_kind)) = with_state(|state| {
+    let immediate = with_state(|state| {
+        let death = classify(
+            victim,
+            team.map(|_| state.playback.actor(attacker)),
+            same_team,
+            ffa,
+            weapon.as_str(),
+            headshot,
+        );
         state.playback.actor_died(victim, tick);
         let combo_window = state.playback.config.combo_window_seconds;
         let shutdown_min = state.playback.config.shutdown_min_streak;
@@ -860,20 +827,10 @@ fn announce_death(event: usize) {
             &mut state.combat
         };
         combat.death(victim, death, tick, game_time, combo_window, shutdown_min)
-    }) else {
-        return;
-    };
-    if matches!(cue_kind, combat::CueKind::Enemy | combat::CueKind::Teamkill) {
-        with_state(|state| {
-            let combat = if warmup_death {
-                &mut state.warmup_combat
-            } else {
-                &mut state.combat
-            };
-            combat.queue_death_cues(actor, tick, names);
-        });
-    } else if !names.is_empty() {
-        dispatch(names.iter().map(String::as_str), Target::Event(Some(actor)));
+    })
+    .flatten();
+    if let Some(cue) = immediate {
+        dispatch([cue], Target::Event(Some(victim)));
     }
 }
 
@@ -887,6 +844,7 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
                 let tracks = with_state(|state| {
                     state.combat.new_round();
                     state.warmup_combat.new_round();
+                    state.playback.cancel_pending_actor_resets();
                     state.pending_round_start = None;
                     state.special_round_bgm_tick = None;
                     state.playback.take_interruptible()
@@ -908,11 +866,14 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
                     if unsafe { std::ptr::addr_of!(s2sdk::__s2sdk_GetEventInt).read() }.is_some() {
                         let winner = s2sdk::GetEventInt(event, &Str::from_str("winner"));
                         let reason = s2sdk::GetEventInt(event, &Str::from_str("reason"));
-                        with_state(|state| round_result_cue(&state.playback.config, winner, reason))
+                        round_result_cue(winner, reason)
                     } else {
                         None
                     };
-                dispatch([specific.unwrap_or("round_end")], Target::Event(None));
+                dispatch(
+                    specific.into_iter().chain(["round_end"]),
+                    Target::Event(None),
+                );
             }
             "player_connect_full" => {
                 let slot = player_slot(event, "userid");
@@ -930,9 +891,12 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
             "player_disconnect" => {
                 let slot = player_slot(event, "userid");
                 with_state(|state| {
-                    state.combat.disconnect(slot);
-                    state.warmup_combat.disconnect(slot);
-                    state.playback.forget_actor(slot);
+                    let actor = state.playback.actor(slot);
+                    let last_batch = state
+                        .combat
+                        .disconnect(actor)
+                        .max(state.warmup_combat.disconnect(actor));
+                    state.playback.actor_disconnected(actor, last_batch);
                 });
             }
             _ => {}
@@ -1242,7 +1206,6 @@ mod tests {
         fire("round_end", 13); // CT-specific.
         fire("round_end", 12); // Explicitly empty T cue stays silent.
         fire("round_end", 1011); // Omitted draw cue uses common cue.
-        assert!(!dispatch(["round_end.t", "round_end"], Target::Event(None)));
         assert_eq!(
             *EMISSIONS.lock().unwrap(),
             [
@@ -1252,8 +1215,12 @@ mod tests {
             ]
         );
         let draw = Config::parse(
-            r#"{"announcements":{
+            r#"{"workshop":{
+                "id":1,"events":"soundevents/test.vsndevts",
+                "resources":{"UnloadedCT":"sounds/test.vsnd"}
+            },"announcements":{
             "round_end":{"clips":["Generic"]},
+            "round_end.ct":{"clips":["UnloadedCT"]},
             "round_end.draw":{"clips":["Draw"]}
         }}"#,
         )
@@ -1264,11 +1231,16 @@ mod tests {
         fire("round_end", 1011); // Unassigned team, Draw.
         fire("round_end", 1611); // GameStart, not a draw.
         fire("round_end", 1111); // Unknown no-winner reason.
+        fire("round_end", 13); // Configured CT cue has no mounted clips.
+        unsafe { s2sdk::__s2sdk_GetEventInt = None };
+        fire("round_end", 1011); // Trimmed provider falls back to generic even on a draw.
         assert_eq!(
             *EMISSIONS.lock().unwrap(),
             [
                 ("Draw".into(), vec![0, 2]),
                 ("Draw".into(), vec![0, 2]),
+                ("Generic".into(), vec![0, 2]),
+                ("Generic".into(), vec![0, 2]),
                 ("Generic".into(), vec![0, 2]),
                 ("Generic".into(), vec![0, 2])
             ]
@@ -1353,6 +1325,80 @@ mod tests {
     }
 
     #[test]
+    fn tactical_audio_skips_accounts_while_announcements_respect_mutes() {
+        const SOURCE: i32 = 8193;
+        static LIMIT_READS: AtomicI32 = AtomicI32::new(0);
+        static ACCOUNT_READS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn limit() -> i32 {
+            LIMIT_READS.fetch_add(1, Ordering::Relaxed);
+            unsafe { max_clients() }
+        }
+        unsafe extern "C" fn account(slot: i32) -> u64 {
+            ACCOUNT_READS.lock().unwrap().push(slot);
+            unsafe { steam_id(slot) }
+        }
+        unsafe extern "C" fn valid(handle: i32) -> bool {
+            handle == SOURCE
+        }
+        unsafe extern "C" fn cstv(slot: i32) -> bool {
+            slot == 3
+        }
+        unsafe extern "C" fn no_pawn(_: i32) -> usize {
+            0
+        }
+        unsafe extern "C" fn origin(_: i32) -> plugify::Vec3 {
+            plugify::Vec3::new(0., 0., 0.)
+        }
+
+        with_player_test_state(
+            include_str!("../configs/imomoe_sounds/sounds.example.jsonc"),
+            || {
+                unsafe {
+                    s2sdk::__s2sdk_GetMaxClients = Some(limit);
+                    s2sdk::__s2sdk_GetClientSteamID64 = Some(account);
+                    s2sdk::__s2sdk_IsValidEntHandle = Some(valid);
+                    s2sdk::__s2sdk_IsClientSourceTV = Some(cstv);
+                    s2sdk::__s2sdk_GetClientPawn = Some(no_pawn);
+                    s2sdk::__s2sdk_GetEntityAbsOrigin = Some(origin);
+                }
+                with_state(|state| state.preferences.toggle(1002).1.unwrap());
+                EMISSIONS.lock().unwrap().clear();
+                assert!(!PlayCue(&Str::from_str("funrounds.flavor.player_blind"), 1));
+                assert_eq!(LIMIT_READS.load(Ordering::Relaxed), 0);
+                assert!(PlaySpatialCue(
+                    &Str::from_str("funrounds.tactical.suicide_explosion"),
+                    SOURCE,
+                    0.0,
+                    true
+                ));
+                // Without a pawn or a first-person target, only CSTV hears this ranged cue.
+                assert!(PlaySpatialCue(
+                    &Str::from_str("funrounds.tactical.ghost_breath"),
+                    SOURCE,
+                    0.0,
+                    true
+                ));
+                assert!(ACCOUNT_READS.lock().unwrap().is_empty());
+                assert!(BroadcastCue(&Str::from_str("round_end"), 0));
+                assert_eq!(*ACCOUNT_READS.lock().unwrap(), [0, 1, 2]);
+                assert_eq!(
+                    *EMISSIONS.lock().unwrap(),
+                    [
+                        ("BaseGrenade.Explode".into(), vec![0, 1, 2, 3]),
+                        ("Hostage.Breath".into(), vec![3]),
+                        ("UI.DeathMatchBonusAlertEnd".into(), vec![0, 2, 3]),
+                    ]
+                );
+                unsafe {
+                    s2sdk::__s2sdk_IsValidEntHandle = None;
+                    s2sdk::__s2sdk_GetClientPawn = None;
+                    s2sdk::__s2sdk_GetEntityAbsOrigin = None;
+                }
+            },
+        );
+    }
+
+    #[test]
     fn dispatch_death_batch_supports_exclusive_and_stacked_modes_with_actor_sequential() {
         with_player_test_state(
             r#"{"announcements":{
@@ -1368,6 +1414,8 @@ mod tests {
     }
 
     fn assert_death_batch_dispatch() {
+        let actor = with_state(|state| state.playback.actor(0)).unwrap();
+        let other_actor = with_state(|state| state.playback.actor(2)).unwrap();
         let batch = vec![
             "first_blood".into(),
             "combo.2".into(),
@@ -1380,12 +1428,12 @@ mod tests {
 
         // Exclusive: plays only first_blood, advances kill cursor for no one.
         EMISSIONS.lock().unwrap().clear();
-        assert_eq!(dispatch_death_batch(0, &batch, true), (true, false));
+        dispatch_death_batch(actor, &batch, true);
         assert_eq!(*EMISSIONS.lock().unwrap(), [("FB".into(), vec![0, 1, 2])]);
 
         // Stacked: plays each distinct dimension once, suppresses headshot fallback when headshot_streak.1 exists.
         EMISSIONS.lock().unwrap().clear();
-        assert_eq!(dispatch_death_batch(0, &batch, false), (true, false));
+        dispatch_death_batch(actor, &batch, false);
         assert_eq!(
             *EMISSIONS.lock().unwrap(),
             [
@@ -1401,14 +1449,8 @@ mod tests {
         // while slot 2 starts fresh at K1.
         let batch_slot0_hs2 = vec!["headshot_streak.2".into(), "headshot".into(), "kill".into()];
         EMISSIONS.lock().unwrap().clear();
-        assert_eq!(
-            dispatch_death_batch(0, &batch_slot0_hs2, false),
-            (true, false)
-        );
-        assert_eq!(
-            dispatch_death_batch(2, &[String::from("kill")], false),
-            (true, false)
-        );
+        dispatch_death_batch(actor, &batch_slot0_hs2, false);
+        dispatch_death_batch(other_actor, &[String::from("kill")], false);
         assert_eq!(
             *EMISSIONS.lock().unwrap(),
             [
@@ -1420,10 +1462,58 @@ mod tests {
     }
 
     #[test]
-    fn death_restarts_only_the_victims_personal_rotation_after_its_last_kill_batch() {
+    fn explicitly_muted_headshot_stops_its_fallback_but_not_independent_cues() {
+        with_player_test_state(
+            r#"{"workshop":{
+                "id":1,"events":"soundevents/test.vsndevts",
+                "resources":{"UnloadedHeadshot":"sounds/test.vsnd"}
+            },"announcements":{
+                "headshot_streak":{
+                    "1":{"clips":[]},
+                    "2":{"clips":["UnloadedHeadshot"]},
+                    "3":{"audience":"actor","clips":["PersonalHeadshot"]}
+                },
+                "headshot":{"clips":["GenericHeadshot"]},
+                "kill":{"clips":["Kill"]}
+            }}"#,
+            || {
+                let actor = with_state(|state| state.playback.actor(0)).unwrap();
+                let batch = ["headshot_streak.1", "headshot", "kill"].map(str::to_owned);
+                EMISSIONS.lock().unwrap().clear();
+                dispatch_death_batch(actor, &batch, true);
+                assert!(EMISSIONS.lock().unwrap().is_empty());
+
+                dispatch_death_batch(actor, &batch, false);
+                assert_eq!(*EMISSIONS.lock().unwrap(), [("Kill".into(), vec![0, 1, 2])]);
+
+                EMISSIONS.lock().unwrap().clear();
+                let unavailable = ["headshot_streak.2", "headshot", "kill"].map(str::to_owned);
+                dispatch_death_batch(actor, &unavailable, false);
+                assert_eq!(
+                    *EMISSIONS.lock().unwrap(),
+                    [
+                        ("GenericHeadshot".into(), vec![0, 1, 2]),
+                        ("Kill".into(), vec![0, 1, 2])
+                    ]
+                );
+
+                EMISSIONS.lock().unwrap().clear();
+                with_state(|state| state.preferences.toggle(1001).1.unwrap());
+                let personal = ["headshot_streak.3", "headshot", "kill"].map(str::to_owned);
+                dispatch_death_batch(actor, &personal, false);
+                assert_eq!(*EMISSIONS.lock().unwrap(), [("Kill".into(), vec![1, 2])]);
+            },
+        );
+    }
+
+    #[test]
+    fn death_and_disconnect_preserve_earned_broadcasts_without_reusing_the_actors_rotation() {
         static TICK: AtomicI32 = AtomicI32::new(0);
         static EXCLUSIVE: AtomicBool = AtomicBool::new(false);
+        static A_ONLINE: AtomicBool = AtomicBool::new(true);
         const EXCLUSIVE_HANDLE: u64 = 42;
+        const A: usize = 0;
+        const B: usize = 1;
 
         unsafe extern "C" fn death_slot(event: usize, key: &Str) -> i32 {
             if key.as_str() == "attacker" {
@@ -1447,6 +1537,9 @@ mod tests {
         unsafe extern "C" fn team(slot: i32) -> CSTeam {
             if slot % 2 == 0 { CSTeam::T } else { CSTeam::CT }
         }
+        unsafe extern "C" fn connected(slot: i32) -> bool {
+            (slot != A as i32 || A_ONLINE.load(Ordering::Relaxed)) && unsafe { in_game(slot) }
+        }
         unsafe extern "C" fn headshot(_: usize, _: &Str) -> bool {
             false
         }
@@ -1458,12 +1551,14 @@ mod tests {
             r#"{"shutdown_min_streak":2,
             "weapons":{"ak47":{"order":"sequential","clips":["G1","G2","G3","G4","G5","G6"]}},
             "announcements":{
+                "first_blood":{"clips":["FB"]},
                 "kill":{"order":"actor_sequential","audience":"all","clips":["K1","K2","K3"]},
-                "streak":{"1":{"clips":["S1"]},"2":{"clips":["S2"]},"3":{"clips":["S3"]}},
+                "streak":{"1":{"clips":["S1"]},"2":{"clips":["S2"]},"3":{"audience":"actor","clips":["S3"]}},
                 "streak_shutdown":{"clips":["End"]}
             }}"#,
             || {
                 unsafe {
+                    s2sdk::__s2sdk_IsClientInGame = Some(connected);
                     s2sdk::__s2sdk_GetEventPlayerSlot = Some(death_slot);
                     s2sdk::__s2sdk_GetEventBool = Some(headshot);
                     s2sdk::__s2sdk_GetEventString = Some(weapon);
@@ -1474,24 +1569,28 @@ mod tests {
                     s2sdk::__s2sdk_GetConVarBool = Some(exclusive_convar);
                 }
                 with_state(|state| state.exclusive_convar = EXCLUSIVE_HANDLE);
-                let fire = |tick, kills: &[(usize, usize)]| {
+                let queue = |tick, kills: &[(usize, usize)]| {
                     TICK.store(tick, Ordering::Relaxed);
                     for &(killer, victim) in kills {
                         let event = (killer + 1) * 10 + victim;
                         unsafe { on_event(&Str::from_str("player_death"), event, false) };
                     }
-                    TICK.store(tick + 1, Ordering::Relaxed);
+                };
+                let settle = |tick| {
+                    TICK.store(tick, Ordering::Relaxed);
                     unsafe { on_game_frame(false, false, false) };
                     std::mem::take(&mut *EMISSIONS.lock().unwrap())
+                };
+                let fire = |tick, kills: &[(usize, usize)]| {
+                    queue(tick, kills);
+                    settle(tick + 1)
                         .into_iter()
                         .map(|(clip, _)| clip)
                         .collect::<Vec<_>>()
                 };
                 EMISSIONS.lock().unwrap().clear();
 
-                const A: usize = 0;
-                const B: usize = 1;
-                assert_eq!(fire(10, &[(A, 3)]), ["S1", "G1", "K1"]);
+                assert_eq!(fire(10, &[(A, 3)]), ["FB", "S1", "G1", "K1"]);
                 assert_eq!(fire(20, &[(B, 2)]), ["S1", "G2", "K1"]);
                 assert_eq!(
                     fire(30, &[(A, 3), (B, A)]),
@@ -1502,6 +1601,32 @@ mod tests {
                 assert_eq!(fire(50, &[(B, 2)]), ["S3", "G6", "K3"]);
                 EXCLUSIVE.store(true, Ordering::Relaxed);
                 assert_eq!(fire(60, &[(A, 3)]), ["S2"]);
+                EXCLUSIVE.store(false, Ordering::Relaxed);
+
+                // A's slot is reused before the next frame. Its private notice must not go
+                // to the replacement, but its world broadcasts still use its old rotation.
+                queue(70, &[(A, 3), (B, 2)]);
+                A_ONLINE.store(false, Ordering::Relaxed);
+                unsafe { on_event(&Str::from_str("player_disconnect"), 10 + A, false) };
+                assert!(EMISSIONS.lock().unwrap().is_empty());
+                A_ONLINE.store(true, Ordering::Relaxed);
+                assert_eq!(
+                    settle(71),
+                    ["G1", "K2", "G2", "K1"].map(|clip| (clip.to_owned(), vec![0, 1, 2]))
+                );
+                assert_eq!(fire(80, &[(A, 3)]), ["S1", "G3", "K1"]);
+                assert_eq!(fire(90, &[(B, 2)]), ["G4", "K2"]);
+
+                // First blood is already earned, so listeners still get it exactly once.
+                EXCLUSIVE.store(true, Ordering::Relaxed);
+                unsafe { on_event(&Str::from_str("round_prestart"), 1, false) };
+                queue(100, &[(A, 3)]);
+                A_ONLINE.store(false, Ordering::Relaxed);
+                unsafe { on_event(&Str::from_str("player_disconnect"), 10 + A, false) };
+                assert!(EMISSIONS.lock().unwrap().is_empty());
+                assert_eq!(settle(101), [("FB".into(), vec![1, 2])]);
+                assert_eq!(fire(110, &[(B, 2)]), ["G5"]);
+                A_ONLINE.store(true, Ordering::Relaxed);
                 unsafe {
                     s2sdk::__s2sdk_GetEventPlayerSlot = None;
                     s2sdk::__s2sdk_GetEventBool = None;

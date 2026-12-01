@@ -27,8 +27,10 @@
 配置可区分的 `first_blood`、`combo.2`（`combo_window_seconds: 2.0`）、`streak.3`、`streak_shutdown`、`weapons.taser`、`headshot_streak.1` / `2`、`headshot`、`teamkill`、`suicide` 及 `freeze_end` / 回合首尾 / MVP 提示：
 
 - `imomoe_sounds_exclusive` 为 `1`（默认）时，单次或同 Tick 合并击杀仅播报优先级最高的一条（`first_blood` → `combo.N` → `streak.N` → `streak_shutdown` → `weapons.<name>` → `headshot_streak.N` → `headshot` → `kill`）；设为 `0` 时按维度叠加播报，且同 Tick 同维度至多一条；两种模式下全部连杀与爆头计数照常推进。
-- `first_blood` 每回合至多一次；`combo.N` 需在 `combo_window_seconds` 时间窗内连续击杀才触发（跨回合或阵亡重置）；`headshot_streak.N` 在回合内连续爆头时递进，未配置对应次数则回退通用 `headshot` 池；击杀 ≥3 连杀者时触发 `streak_shutdown`，被终结者下次击杀从连杀 1 起算；半场换边不清除连杀计数。
-- 同 Tick 内用 HE 击杀多个目标时至多播报一声，后续击杀仍计入连杀数。
+- `first_blood` 每回合至多一次；`combo.N` 需在 `combo_window_seconds` 时间窗内连续击杀才触发（跨回合或阵亡重置）；击杀 ≥3 连杀者时触发 `streak_shutdown`，被终结者下次击杀从连杀 1 起算；半场换边不清除连杀计数。
+- 同一回合让同一名玩家依次爆头击杀、普通击杀、再爆头击杀，最后一次应选 `headshot_streak.2`。该玩家阵亡重生或进入新回合后，第一次爆头击杀应回到 `headshot_streak.1`；缺少对应档位时回退到 `headshot`。
+- 设 `headshot_streak.1.clips` 为 `[]`，暂时省略更高优先级播报，重启插件后用每轮首个爆头击杀验证。互斥模式整批静音；分层模式只停爆头维度，`kill` 照常。可在控制台切换 `imomoe_sounds_exclusive`。删掉该档配置并重启插件，再确认回退到通用 `headshot`。
+- 同 Tick 内用 HE 击杀多个目标时，互斥模式至多播报一声，后续击杀仍计入连杀数。
 - 热身期正常播报且不污染正式局连杀与第一滴血；正式局首杀从第一滴血与连杀 1 重新开始。
 - 同 Tick 先误杀队友再击杀敌人时，敌人击杀仍正常触发并可拿到第一滴血；已埋 C4 爆炸致死不触发 `suicide`。
 - 非 FFA 下队友误杀走 `teamkill`，开启 FFA（`mp_teammates_are_enemies 1`）后按敌对击杀处理；自杀与世界伤害不消耗第一滴血。
@@ -54,7 +56,7 @@
 | T 队启动自爆（`!sound` 关闭） | 正常倒计时先响警告，爆炸时停止警告并播放爆炸声；倒计时内被提前击杀时警告立即停止，且之后不会出现延迟爆炸声。 |
 | 卸载/缺少 `imomoe_sounds` 启动 | 换图与退出无报错或悬挂句柄；无音效插件时 FunRounds 幽灵、自爆等玩法正常运行。 |
 | 真人进服（`actor` / `all`）与 BOT 加入 | 仅按受众向未静音的真人播报；BOT 加入不触发 `join_server`。 |
-| 配置 `round_end.ct` / `t` / `draw` 与公共 `round_end` | 各胜负结果播放对应列表；未配置结果键使用公共列表；设为 `clips: []` 的结果保持静音。 |
+| 配置 `round_end.ct` / `t` / `draw` 与公共 `round_end` | 各胜负结果播放对应列表；省略结果键或配置未挂载的唯一工坊音轨时使用公共列表；显式 `clips: []` 保持静音。 |
 | 安装与卸载 `imomoe_chat_prefix` | 已安装时 `!sound` 聊天回复带彩色前缀，卸载或缺失时仅显示正文；控制台回复始终无标记与控制色。 |
 
 ---
@@ -82,8 +84,10 @@ Verify sequential sync and mute isolation using two human clients (A, B) plus CT
 Configure distinguishable cues for `first_blood`, `combo.2` (`combo_window_seconds: 2.0`), `streak.3`, `streak_shutdown`, `weapons.taser`, `headshot_streak.1` / `2`, `headshot`, `teamkill`, `suicide`, and `freeze_end` / round / MVP cues:
 
 - With `imomoe_sounds_exclusive 1` (default), emit only the highest-priority cue per tick (`first_blood` → `combo.N` → `streak.N` → `streak_shutdown` → `weapons.<name>` → `headshot_streak.N` → `headshot` → `kill`); with `0`, emit up to one cue per dimension per tick; verify all counters advance in both modes.
-- Verify `first_blood` fires at most once per round, `combo.N` requires consecutive kills within `combo_window_seconds` (resets on death/round), `headshot_streak.N` increments on consecutive headshots (falling back to `headshot`), `streak_shutdown` triggers on killing ≥3-streak players, and half-time side swap preserves streaks.
-- Multi-kill HE grenade in one tick emits once while incrementing streaks for all kills.
+- Verify `first_blood` fires at most once per round, `combo.N` requires consecutive kills within `combo_window_seconds` (resets on death/round), `streak_shutdown` triggers on killing ≥3-streak players, and half-time side swap preserves streaks.
+- In one life and round, score a headshot kill, a bodyshot kill, then another headshot kill. The last kill selects `headshot_streak.2`. After death and respawn or a new round, the next headshot kill selects `headshot_streak.1`. An unconfigured count falls back to `headshot`.
+- Set `headshot_streak.1.clips` to `[]`, omit higher-priority cues temporarily, and restart the plugin. Use the round's first headshot kill to verify both settings of `imomoe_sounds_exclusive`; switch the ConVar from the console. Exclusive mode silences the whole batch; layered mode silences only the headshot dimension. Remove that entry and restart the plugin again to verify fallback to `headshot`.
+- A multi-kill HE grenade in one tick emits at most once in exclusive mode while incrementing streaks for all kills.
 - Warmup announces normally without polluting live-match first blood or streaks.
 - Teamkill + enemy kill in the same tick still grants the enemy kill and first blood; planted C4 deaths do not trigger `suicide`.
 - Non-FFA friendly kills route to `teamkill`; FFA (`mp_teammates_are_enemies 1`) treats them as hostile kills; suicides and world damage do not consume first blood.
@@ -109,5 +113,5 @@ Follow [Workshop Guide](WORKSHOP.md#english) to add the addon ID to `s2_extra_ad
 | T suicide bomber (`!sound` off) | Countdown warning plays; explosion stops warning and plays boom; early kill stops warning immediately with no delayed boom. |
 | Unload / run without `imomoe_sounds` | Map change and shutdown produce no errors or dangling handles; FunRounds gameplay runs normally without Sounds. |
 | Human `join_server` (`actor` / `all`) vs BOT join | Announces only to unmuted humans per audience; bots never trigger `join_server`. |
-| `round_end.ct` / `t` / `draw` vs shared `round_end` | Matches winner/draw routes; missing keys fall back to `round_end`; `clips: []` stays silent. |
+| `round_end.ct` / `t` / `draw` vs shared `round_end` | Matches winner/draw routes. A missing key or a result with only an unmounted Workshop clip falls back to `round_end`; an explicit `clips: []` stays silent. |
 | `imomoe_chat_prefix` loaded vs absent | `!sound` chat reply prepends colored prefix when loaded and plain body when absent; console reply stays plain text. |

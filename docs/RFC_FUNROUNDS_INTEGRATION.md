@@ -41,6 +41,9 @@
 - **武器动态映射 (Dynamic Weapon Cues)**：读取 `player_death` 的 `weapon` 字符串动态检索 `weapons.<name>`。
 
 #### 优先级裁决与同 Tick 防抖（方案 A）
+
+以下为早期同步方案，已由[下一帧批次结算](ARCHITECTURE.md#播放请求如何变成一次发声)取代。
+
 - **同 Tick 同步防抖（零延迟）**：维护每个凶手最后发声的 `last_kill_tick`，同 Tick 多次击杀累加计数并避免叠加爆音。
 - **优先级金字塔**：
   $$\text{First Blood (若未触发)} \longrightarrow \text{连杀 / 终结连杀} \longrightarrow \text{特定武器} \longrightarrow \text{爆头} \longrightarrow \text{普通击杀} \longrightarrow \text{TK / 自杀}$$

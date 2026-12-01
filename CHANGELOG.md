@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 简体中文
 
-- **多维度战斗与回合事件播报**：支持 `first_blood`、`combo.<N>`（基于 `combo_window_seconds` 的限时连杀）、`streak.<N>`、`streak_shutdown`（可配置 `shutdown_min_streak`）、`weapons.<name>` 动态武器映射、`headshot_streak.<N>`（回合内连续爆头，未命中具体次数时回退通用 `headshot`）、`kill`、`teamkill`、`suicide`、`round_start`、`freeze_end`、`round_end`（含 `round_end.ct` / `t` / `draw` 分结果路由）、`mvp` 与 `join_server`。
+- **多维度战斗与回合事件播报**：支持 `first_blood`、`combo.<N>`（基于 `combo_window_seconds` 的限时连杀）、`streak.<N>`、`streak_shutdown`（可配置 `shutdown_min_streak`）、`weapons.<name>` 动态武器映射、`headshot_streak.<N>`（本回合本条命的第 N 次爆头击杀，未配置对应次数时回退通用 `headshot`）、`kill`、`teamkill`、`suicide`、`round_start`、`freeze_end`、`round_end`（含 `round_end.ct` / `t` / `draw` 分结果路由）、`mvp` 与 `join_server`。
 - **播放策略与击杀互斥开关**：`order` 支持 `sequential`（全服同图按序）、`actor_sequential`（按玩家槽位或发声实体独立按序）与 `random`；新增运行时 ConVar `imomoe_sounds_exclusive`（默认 `1`），支持同 Tick 多候选按优先级互斥单播或按维度叠加播报，且两种模式下连杀与爆头计数均正常推进。
 - **JSONC 配置与 Schema 校验**：支持带注释与尾随逗号的 `configs/imomoe_sounds/sounds.jsonc`，配套提供 [sounds.schema.json](configs/imomoe_sounds/schemas/sounds.schema.json) 与 CS2 原生 / Workshop 示例配置。
 - **Workshop 公共分发与预缓存**：通过 S2SDK `s2_extra_addons` 公共分发自定义音效包，在构建地图 Manifest 时逐图通过 `ReadFileVPK` 校验并全量 `Precache`。
@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### English
 
-- **Multi-Dimensional Combat & Round Cues**: Added `first_blood`, `combo.<N>` (`combo_window_seconds`), `streak.<N>`, `streak_shutdown` (`shutdown_min_streak`), dynamic `weapons.<name>`, `headshot_streak.<N>` (with `headshot` fallback), `kill`, `teamkill`, `suicide`, `round_start`, `freeze_end`, `round_end` (`round_end.ct` / `t` / `draw` routing), `mvp`, and `join_server`.
+- **Multi-Dimensional Combat & Round Cues**: Added `first_blood`, `combo.<N>` (`combo_window_seconds`), `streak.<N>`, `streak_shutdown` (`shutdown_min_streak`), dynamic `weapons.<name>`, `headshot_streak.<N>` (the Nth headshot kill in the same life and round, with `headshot` fallback), `kill`, `teamkill`, `suicide`, `round_start`, `freeze_end`, `round_end` (`round_end.ct` / `t` / `draw` routing), `mvp`, and `join_server`.
 - **Playback Order & Exclusive ConVar**: Added `sequential`, `actor_sequential`, and `random` clip orders, plus runtime ConVar `imomoe_sounds_exclusive` (default `1`) switching between highest-priority exclusive kill cues and per-dimension announcements while advancing all counters in both modes.
 - **JSONC & Schema Validation**: Added `configs/imomoe_sounds/sounds.jsonc` with comments/trailing commas, [sounds.schema.json](configs/imomoe_sounds/schemas/sounds.schema.json), and CS2/Workshop example presets.
 - **Public Workshop Distribution & Precaching**: Added `s2_extra_addons` distribution with per-map `ReadFileVPK` validation and full `Precache` during `OnBuildGameSessionManifest`.
