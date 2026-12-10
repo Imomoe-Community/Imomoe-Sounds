@@ -75,7 +75,8 @@ enum ListenerKind {
 
 #[derive(Default)]
 struct Tracks {
-    entity: HashMap<(i32, String), String>,
+    // StopSound addresses an entity and event; each event has only one current cue owner.
+    entity: HashMap<i32, HashMap<String, String>>,
     world: BTreeSet<String>,
 }
 
@@ -170,11 +171,7 @@ impl Playback {
     }
 
     pub fn forget_entity(&mut self, handle: i32) {
-        if !self.tracks.entity.is_empty() {
-            self.tracks
-                .entity
-                .retain(|(entity, _), _| *entity != handle);
-        }
+        self.tracks.entity.remove(&handle);
         if !self.next.is_empty() {
             self.next
                 .retain(|(scope, _), _| *scope != CursorScope::Entity(handle));
@@ -186,7 +183,12 @@ impl Playback {
     }
 
     fn take_spatial(&mut self, name: &str, source: i32) -> Option<String> {
-        self.tracks.entity.remove(&(source, name.into()))
+        let events = self.tracks.entity.get_mut(&source)?;
+        let event = events.extract_if(|_, cue| cue == name).next();
+        if events.is_empty() {
+            self.tracks.entity.remove(&source);
+        }
+        event.map(|(event, _)| event)
     }
 
     fn prepare_event(
@@ -226,7 +228,7 @@ impl Playback {
             .tracks
             .entity
             .drain()
-            .map(|((source, _), event)| (source, event))
+            .flat_map(|(source, events)| events.into_keys().map(move |event| (source, event)))
             .collect();
         (world, spatial)
     }
@@ -448,16 +450,16 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
                 {
                     return Some((slot, None));
                 }
-                if let Some((source, distance)) = origin
-                    && crate::listener_origin(
+                if spatial.is_some() {
+                    let position = crate::listener_origin(
                         slot,
                         observer_pawn_offset,
                         life_state_offset,
                         observer_schema,
-                    )
-                    .is_none_or(|position| !near(source, position, distance))
-                {
-                    return None;
+                    )?;
+                    if origin.is_some_and(|(source, distance)| !near(source, position, distance)) {
+                        return None;
+                    }
                 }
                 Some((slot, (!tactical).then(|| s2sdk::GetClientSteamID64(slot))))
             })
@@ -508,7 +510,9 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
                     .playback
                     .tracks
                     .entity
-                    .insert((source, name.into()), event);
+                    .entry(source)
+                    .or_default()
+                    .insert(event, name.into());
             } else if list.interruptible {
                 state.playback.tracks.world.insert(event);
             }
@@ -569,7 +573,9 @@ mod tests {
         playback
             .tracks
             .entity
-            .insert((12, name.into()), "old".into());
+            .entry(12)
+            .or_default()
+            .insert("old".into(), name.into());
 
         let prepared = playback.prepare_event(name, list, false, Some(12), CursorScope::Entity(12));
         let mut stopped = None;
@@ -578,7 +584,7 @@ mod tests {
         });
         assert_eq!(event, None);
         assert_eq!(stopped, Some((12, "old".into())));
-        assert!(!playback.tracks.entity.contains_key(&(12, name.into())));
+        assert_eq!(playback.take_spatial(name, 12), None);
         assert!(
             !playback
                 .next

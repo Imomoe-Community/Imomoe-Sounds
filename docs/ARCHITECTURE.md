@@ -43,7 +43,7 @@ Sounds 将普通 `round_start` 播报延到下一帧；配对的 FunRounds 通�
 | Workshop 可用资产 | 每次构建地图资源清单时确认物品在 `s2_extra_addons` 中，并用 `ReadFileVPK` 读到非空的编译文件后才调用 `Precache`。读不到事件表时跳过该包的自定义音轨；读不到某条音效时只跳过引用它的音轨。换图后重新判断。 |
 | 顺序游标 | `sequential` 按 Cue 维护全局游标；`actor_sequential` 按玩家连接代次或实体句柄维护独立游标。阵亡所在 Tick 的播报结算后清理阵亡者的游标；断线立即使原连接不再接收定向播报，已入队的全服播报仍用旧游标结算，复用槽位的玩家从首条开始。实体删除清理对应游标，换图清空全部游标。 |
 | 播报个人偏好 | 以 SteamID64 为键，记录相对服务端默认值的差异。`!sound` 切换时在同目录临时写入并原子替换；失败时告知玩家只对本次会话生效。读到损坏文件时保留原件。 |
-| 空间音轨 | 以完整实体句柄与 cue 为键，只跟踪已请求播放的实际事件；重播、明确停止时停止，删除实体或换图时丢弃记录。清理阶段会尝试停止全部音轨。 |
+| 空间音轨 | 每个完整实体句柄与实际事件名只归最近发声的 cue 所有；只有当前所有者能重播时停止旧音轨或通过 `StopCue` 停止。删除实体或换图时丢弃记录，清理阶段会尝试停止全部音轨。 |
 | 可中断世界音轨 | 记录实际事件名，`round_prestart` 时停止，清理阶段会尝试停止全部音轨。若两个世界 cue 共用事件名，Source 2 会一起停止；给需要独立停止的 BGM 分配独立事件名。 |
 
 插件启动中途失败时会回滚已登记的回调、事件和命令。若清理时某项注销失败，保留该项登记并返回包含失败项的错误，供仍在进程内的后续清理调用重试；这只描述插件回调的行为，不代表 Plugify 宿主会因此取消卸载或自动重试。即使有登记未移除，也关闭正常回调和导出入口、停止播放并尝试保存偏好。
@@ -73,7 +73,7 @@ flowchart TD
 - `round_prestart` stops interruptible tracks from the prior round and resets `first_blood`, `combo`, each player's headshot kill count for the current life (`headshot_streak`), and per-tick queues; live-match `streak` persists across rounds/side swaps until death or disconnect. Warmup uses isolated state.
 - Multiple deaths from the same attacker in one tick queue and resolve on the next `OnGameFrame`, ordered by `first_blood` → `combo.N` → `streak.N` → `streak_shutdown` → `weapons.<name>` → `headshot_streak.N` → `headshot` → `kill` → `teamkill`. ConVar `imomoe_sounds_exclusive` (`1` default) emits only the top candidate; `0` emits up to one per dimension; all counters advance in both modes.
 - Each group of candidates skips missing or unavailable entries and stops at an explicit empty playlist. In layered mode, silence or no eligible listeners in one dimension does not affect the others.
-- Global broadcasts include human spectators and CSTV while excluding T/CT bots. Spatial cues filter alive players by self position and dead/spectating players only in first-person mode by spectated target position.
+- Global broadcasts include human spectators and CSTV while excluding T/CT bots. Spatial cues require a living player position or a first-person observer target even without a distance cap. CSTV remains eligible.
 - Automatic `round_start`, `freeze_end`, and `round_end` use the all audience even with `"audience": "actor"` because these events have no actor. `PlayCue` still targets only the specified player.
 - `round_start` defers one frame so `BroadcastRoundStartCue` can suppress the default track if a mode BGM emits on that tick.
 - `round_end` tries the specific result cue before the common one, using the same missing, unavailable, and explicit mute rules.
@@ -87,7 +87,7 @@ flowchart TD
 | Workshop assets | On each map manifest, check that the item is in `s2_extra_addons` and use `ReadFileVPK` to read each compiled file before calling `Precache`. A missing or empty event table disables the pack’s custom clips; a missing or empty sound disables only clips that use it. |
 | Sequence Cursors | `sequential` tracks global cursors; `actor_sequential` tracks per-connection or per-entity cursors. Death resets the victim's cursor after that tick's cues settle. Disconnect invalidates the private audience immediately: queued broadcasts use the old connection's cursor, and the next occupant starts fresh. Entity deletion clears its cursors; map changes clear all cursors. |
 | Personal Preferences | Keyed by SteamID64, storing only differences from `enabled_by_default`, written atomically via same-directory temp replacement. |
-| Spatial Cues | Keyed by full entity handle and cue; stopped on replay or `StopCue`, and dropped on entity deletion or map change. Cleanup attempts to stop all tracks. |
+| Spatial Cues | Each full entity handle and emitted event name belongs to the most recent cue that emitted it. Only that cue can stop the track on replay or via `StopCue`. Entity deletion and map changes drop the records; cleanup attempts to stop all tracks. |
 | Interruptible World Cues | Tracks actual emitted event names and stops them on `round_prestart`; cleanup attempts to stop all tracks. |
 
 If startup fails after registering resources, the plugin rolls back registrations it has tracked. If cleanup cannot unregister a resource, it retains that registration and returns an error naming the failure so a later in-process cleanup call can retry. This describes the plugin callback only; it does not imply that the Plugify host cancels unloading or retries automatically. Cleanup disables callbacks and exports, stops playback, and attempts to save preferences even when a registration remains.

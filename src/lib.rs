@@ -1360,6 +1360,7 @@ mod tests {
     #[test]
     fn tactical_audio_skips_accounts_while_announcements_respect_mutes() {
         const SOURCE: i32 = 8193;
+        const CONTROLLER: i32 = 8194;
         static LIMIT_READS: AtomicI32 = AtomicI32::new(0);
         static ACCOUNT_READS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
         unsafe extern "C" fn limit() -> i32 {
@@ -1371,13 +1372,25 @@ mod tests {
             unsafe { steam_id(slot) }
         }
         unsafe extern "C" fn valid(handle: i32) -> bool {
-            handle == SOURCE
+            matches!(handle, SOURCE | CONTROLLER)
         }
         unsafe extern "C" fn cstv(slot: i32) -> bool {
             slot == 3
         }
-        unsafe extern "C" fn no_pawn(_: i32) -> usize {
-            0
+        unsafe extern "C" fn pawn(slot: i32) -> usize {
+            usize::from(slot == 0)
+        }
+        unsafe extern "C" fn handle(index: i32) -> i32 {
+            if index == 1 { CONTROLLER } else { 0 }
+        }
+        unsafe extern "C" fn controller(handle: i32) -> usize {
+            usize::from(handle == CONTROLLER)
+        }
+        unsafe extern "C" fn alive(slot: i32) -> bool {
+            slot == 0
+        }
+        unsafe extern "C" fn client_origin(_: i32) -> plugify::Vec3 {
+            plugify::Vec3::new(1500., 0., 0.)
         }
         unsafe extern "C" fn origin(_: i32) -> plugify::Vec3 {
             plugify::Vec3::new(0., 0., 0.)
@@ -1391,7 +1404,11 @@ mod tests {
                     s2sdk::__s2sdk_GetClientSteamID64 = Some(account);
                     s2sdk::__s2sdk_IsValidEntHandle = Some(valid);
                     s2sdk::__s2sdk_IsClientSourceTV = Some(cstv);
-                    s2sdk::__s2sdk_GetClientPawn = Some(no_pawn);
+                    s2sdk::__s2sdk_GetClientPawn = Some(pawn);
+                    s2sdk::__s2sdk_EntIndexToEntHandle = Some(handle);
+                    s2sdk::__s2sdk_EntHandleToEntPointer = Some(controller);
+                    s2sdk::__s2sdk_IsClientAlive = Some(alive);
+                    s2sdk::__s2sdk_GetClientAbsOrigin = Some(client_origin);
                     s2sdk::__s2sdk_GetEntityAbsOrigin = Some(origin);
                 }
                 with_state(|state| state.preferences.toggle(1002).1.unwrap());
@@ -1404,7 +1421,7 @@ mod tests {
                     0.0,
                     true
                 ));
-                // Without a pawn or a first-person target, only CSTV hears this ranged cue.
+                // Free-camera listeners hear neither cue; the alive player is outside the breath cap.
                 assert!(PlaySpatialCue(
                     &Str::from_str("funrounds.tactical.ghost_breath"),
                     SOURCE,
@@ -1417,7 +1434,7 @@ mod tests {
                 assert_eq!(
                     *EMISSIONS.lock().unwrap(),
                     [
-                        ("BaseGrenade.Explode".into(), vec![0, 1, 2, 3]),
+                        ("BaseGrenade.Explode".into(), vec![0, 3]),
                         ("Hostage.Breath".into(), vec![3]),
                         ("UI.DeathMatchBonusAlertEnd".into(), vec![0, 2, 3]),
                     ]
@@ -1425,7 +1442,71 @@ mod tests {
                 unsafe {
                     s2sdk::__s2sdk_IsValidEntHandle = None;
                     s2sdk::__s2sdk_GetClientPawn = None;
+                    s2sdk::__s2sdk_EntHandleToEntPointer = None;
+                    s2sdk::__s2sdk_IsClientAlive = None;
+                    s2sdk::__s2sdk_GetClientAbsOrigin = None;
                     s2sdk::__s2sdk_GetEntityAbsOrigin = None;
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn spatial_stop_uses_the_latest_cue_for_each_entity_and_event() {
+        static STOPS: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn valid(handle: i32) -> bool {
+            matches!(handle, 12 | 34)
+        }
+        unsafe extern "C" fn cstv(slot: i32) -> bool {
+            slot == 3
+        }
+        unsafe extern "C" fn no_pawn(_: i32) -> usize {
+            0
+        }
+        unsafe extern "C" fn stop(source: i32, event: &Str) {
+            STOPS.lock().unwrap().push((source, event.as_str().into()));
+        }
+
+        with_player_test_state(
+            r#"{"funrounds":{"tactical":{
+                "old":{"spatial":true,"clips":["Shared"]},
+                "new":{"spatial":true,"clips":["Shared"]},
+                "other":{"spatial":true,"clips":["Other"]}
+            }}}"#,
+            || {
+                unsafe {
+                    s2sdk::__s2sdk_IsValidEntHandle = Some(valid);
+                    s2sdk::__s2sdk_IsClientSourceTV = Some(cstv);
+                    s2sdk::__s2sdk_GetClientPawn = Some(no_pawn);
+                    s2sdk::__s2sdk_StopSound = Some(stop);
+                }
+                EMISSIONS.lock().unwrap().clear();
+                STOPS.lock().unwrap().clear();
+                let old = Str::from_str("funrounds.tactical.old");
+                let new = Str::from_str("funrounds.tactical.new");
+                let other = Str::from_str("funrounds.tactical.other");
+                assert!(PlaySpatialCue(&old, 12, 0., true));
+                assert!(PlaySpatialCue(&old, 34, 0., true));
+                assert!(PlaySpatialCue(&other, 12, 0., true));
+                assert!(PlaySpatialCue(&new, 12, 0., true));
+                assert!(!StopCue(&old, 12));
+                assert!(STOPS.lock().unwrap().is_empty());
+                assert!(StopCue(&new, 12));
+                assert!(StopCue(&old, 34));
+                assert!(StopCue(&other, 12));
+                assert!(!StopCue(&new, 12));
+                assert_eq!(
+                    *STOPS.lock().unwrap(),
+                    [
+                        (12, "Shared".into()),
+                        (34, "Shared".into()),
+                        (12, "Other".into())
+                    ]
+                );
+                unsafe {
+                    s2sdk::__s2sdk_IsValidEntHandle = None;
+                    s2sdk::__s2sdk_GetClientPawn = None;
+                    s2sdk::__s2sdk_StopSound = None;
                 }
             },
         );
