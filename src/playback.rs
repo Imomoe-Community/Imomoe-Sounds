@@ -359,27 +359,17 @@ fn finish_prepared_event(
 
 pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Target) -> bool {
     // Check lifecycle/thread before touching any SDK binding.
-    let Some((
-        config,
-        observer_pawn_offset,
-        life_state_offset,
-        observer_schema,
-        event_actor,
-        scope,
-    )) = with_state(|state| {
+    let Some((config, observer_schema, event_actor, scope)) = with_state(|state| {
         state.live.then(|| {
             (
                 state.playback.config.clone(),
-                state.observer_pawn_offset,
-                state.life_state_offset,
                 state.observer_schema,
                 target.event_actor(&state.playback),
                 target.cursor_scope(&state.playback),
             )
         })
     })
-    .flatten()
-    else {
+    .flatten() else {
         return false;
     };
     let team = match target {
@@ -451,12 +441,7 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
                     return Some((slot, None));
                 }
                 if spatial.is_some() {
-                    let position = crate::listener_origin(
-                        slot,
-                        observer_pawn_offset,
-                        life_state_offset,
-                        observer_schema,
-                    )?;
+                    let position = crate::listener_origin(slot, &observer_schema)?;
                     if origin.is_some_and(|(source, distance)| !near(source, position, distance)) {
                         return None;
                     }

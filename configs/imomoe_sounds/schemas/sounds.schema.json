@@ -244,6 +244,9 @@
           "type": "boolean",
           "default": false
         },
+        "spatial": {
+          "const": false
+        },
         "clips": {
           "type": "array",
           "items": {

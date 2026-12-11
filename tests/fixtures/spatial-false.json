@@ -1,0 +1,10 @@
+{
+  "announcements": {
+    "kill": { "spatial": false, "clips": ["UI.ArmsRace.Kill1"] },
+    "combo": { "2": { "spatial": false, "clips": [] } },
+    "round_end.ct": { "spatial": false, "clips": [] }
+  },
+  "weapons": {
+    "taser": { "spatial": false, "clips": [] }
+  }
+}

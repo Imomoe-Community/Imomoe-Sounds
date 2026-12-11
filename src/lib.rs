@@ -66,9 +66,7 @@ struct State {
     precache: bool,
     pending_round_start: Option<i32>,
     special_round_bgm_tick: Option<i32>,
-    observer_schema: Option<ObserverSchema>,
-    life_state_offset: Option<i32>,
-    observer_pawn_offset: Option<i32>,
+    observer_schema: ObserverSchema,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,12 +78,13 @@ enum LifecycleHook {
     GameFrame,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ObserverSchema {
-    controller_observer_pawn: i32,
-    pawn_observer_services: i32,
-    observer_mode: i32,
-    observer_target: i32,
+    controller_observer_pawn: Option<i32>,
+    pawn_observer_services: Option<i32>,
+    observer_mode: Option<i32>,
+    observer_target: Option<i32>,
+    life_state: Option<i32>,
 }
 
 fn with_state<T>(action: impl FnOnce(&mut State) -> T) -> Option<T> {
@@ -300,9 +299,7 @@ fn prepare_state() -> Result<State, Box<dyn Error>> {
         precache,
         pending_round_start: None,
         special_round_bgm_tick: None,
-        observer_schema: None,
-        life_state_offset: None,
-        observer_pawn_offset: None,
+        observer_schema: ObserverSchema::default(),
     };
     Ok(state)
 }
@@ -495,17 +492,6 @@ unsafe extern "C" fn on_map_start() {
     });
 }
 
-fn refresh_observer_schema() {
-    let observer_schema = probe_observer_schema();
-    let life_state_offset = probe_life_state_offset();
-    let observer_pawn_offset = probe_observer_pawn_offset();
-    with_state(|state| {
-        state.observer_schema = observer_schema;
-        state.life_state_offset = life_state_offset;
-        state.observer_pawn_offset = observer_pawn_offset;
-    });
-}
-
 unsafe extern "C" fn on_map_end() {
     boundary("map end", (), || {
         let result = with_state(|state| {
@@ -514,9 +500,7 @@ unsafe extern "C" fn on_map_end() {
             state.warmup_combat = Combat::default();
             state.pending_round_start = None;
             state.special_round_bgm_tick = None;
-            state.observer_schema = None;
-            state.life_state_offset = None;
-            state.observer_pawn_offset = None;
+            state.observer_schema = ObserverSchema::default();
             state.playback.reset_map();
             state.preferences.flush()
         });
@@ -685,42 +669,47 @@ fn warmup() -> Option<bool> {
     Some(s2sdk::GetEntSchema2(rules, &class, &field, 0) != 0)
 }
 
-fn probe_observer_schema() -> Option<ObserverSchema> {
-    let offset = |class: &str, field: &str| {
-        s2sdk::GetSchemaOffset(&Str::from_str(class), &Str::from_str(field))
-    };
-    let schema = ObserverSchema {
-        controller_observer_pawn: offset("CCSPlayerController", "m_hObserverPawn"),
-        pawn_observer_services: offset("CBasePlayerPawn", "m_pObserverServices"),
-        observer_mode: offset("CPlayer_ObserverServices", "m_iObserverMode"),
-        observer_target: offset("CPlayer_ObserverServices", "m_hObserverTarget"),
-    };
-    (schema.controller_observer_pawn >= 0
-        && schema.pawn_observer_services >= 0
-        && schema.observer_mode >= 0
-        && schema.observer_target >= 0)
-        .then_some(schema)
-}
-
-fn probe_life_state_offset() -> Option<i32> {
-    let offset =
-        s2sdk::GetSchemaOffset(&Str::from_str("CBaseEntity"), &Str::from_str("m_lifeState"));
-    (offset >= 0).then_some(offset)
-}
-
-fn probe_observer_pawn_offset() -> Option<i32> {
-    let offset = s2sdk::GetSchemaOffset(
-        &Str::from_str("CCSPlayerController"),
-        &Str::from_str("m_hObserverPawn"),
-    );
-    (offset >= 0).then_some(offset)
+impl ObserverSchema {
+    fn resolve_missing(&mut self) {
+        fn resolve(cached: &mut Option<i32>, class: &str, field: &str) {
+            if cached.is_none() {
+                let offset = s2sdk::GetSchemaOffset(&Str::from_str(class), &Str::from_str(field));
+                *cached = (offset >= 0).then_some(offset);
+            }
+        }
+        resolve(
+            &mut self.controller_observer_pawn,
+            "CCSPlayerController",
+            "m_hObserverPawn",
+        );
+        resolve(
+            &mut self.pawn_observer_services,
+            "CBasePlayerPawn",
+            "m_pObserverServices",
+        );
+        resolve(
+            &mut self.observer_mode,
+            "CPlayer_ObserverServices",
+            "m_iObserverMode",
+        );
+        resolve(
+            &mut self.observer_target,
+            "CPlayer_ObserverServices",
+            "m_hObserverTarget",
+        );
+        resolve(&mut self.life_state, "CBaseEntity", "m_lifeState");
+    }
 }
 
 unsafe fn read_schema<T: Copy>(entity: usize, offset: i32) -> T {
     unsafe { std::ptr::read_unaligned((entity as *const u8).add(offset as usize).cast::<T>()) }
 }
 
-fn observer_target_origin(slot: i32, schema: ObserverSchema) -> Option<plugify::Vec3> {
+fn observer_target_origin(slot: i32, schema: &ObserverSchema) -> Option<plugify::Vec3> {
+    let observer_pawn_offset = schema.controller_observer_pawn?;
+    let observer_services_offset = schema.pawn_observer_services?;
+    let observer_mode_offset = schema.observer_mode?;
+    let observer_target_offset = schema.observer_target?;
     // S2SDK's GetController(CPlayerSlot) resolves the controller at slot + 1.
     let controller_handle = s2sdk::EntIndexToEntHandle(slot + 1);
     if !s2sdk::IsValidEntHandle(controller_handle) {
@@ -730,8 +719,7 @@ fn observer_target_origin(slot: i32, schema: ObserverSchema) -> Option<plugify::
     if controller == 0 {
         return None;
     }
-    let observer_pawn_handle =
-        unsafe { read_schema::<i32>(controller, schema.controller_observer_pawn) };
+    let observer_pawn_handle = unsafe { read_schema::<i32>(controller, observer_pawn_offset) };
     if !s2sdk::IsValidEntHandle(observer_pawn_handle) {
         return None;
     }
@@ -739,20 +727,15 @@ fn observer_target_origin(slot: i32, schema: ObserverSchema) -> Option<plugify::
     if observer_pawn == 0 {
         return None;
     }
-    let services = unsafe { read_schema::<usize>(observer_pawn, schema.pawn_observer_services) };
-    if services == 0 || unsafe { read_schema::<u8>(services, schema.observer_mode) } != 2 {
+    let services = unsafe { read_schema::<usize>(observer_pawn, observer_services_offset) };
+    if services == 0 || unsafe { read_schema::<u8>(services, observer_mode_offset) } != 2 {
         return None;
     }
-    let target = unsafe { read_schema::<i32>(services, schema.observer_target) };
+    let target = unsafe { read_schema::<i32>(services, observer_target_offset) };
     s2sdk::IsValidEntHandle(target).then(|| s2sdk::GetEntityAbsOrigin(target))
 }
 
-pub(crate) fn listener_origin(
-    slot: i32,
-    observer_pawn_offset: Option<i32>,
-    life_state_offset: Option<i32>,
-    observer_schema: Option<ObserverSchema>,
-) -> Option<plugify::Vec3> {
+pub(crate) fn listener_origin(slot: i32, schema: &ObserverSchema) -> Option<plugify::Vec3> {
     let pawn = s2sdk::GetClientPawn(slot);
     if pawn != 0 {
         // GetClientPawn returns controller.m_hPawn, which can be CCSObserverPawn.
@@ -760,12 +743,12 @@ pub(crate) fn listener_origin(
         if s2sdk::IsValidEntHandle(controller_handle) {
             let controller = s2sdk::EntHandleToEntPointer(controller_handle);
             if controller != 0 {
-                let is_observer_pawn = observer_pawn_offset.is_some_and(|offset| {
+                let is_observer_pawn = schema.controller_observer_pawn.is_some_and(|offset| {
                     let observer = unsafe { read_schema::<i32>(controller, offset) };
                     s2sdk::IsValidEntHandle(observer)
                         && s2sdk::EntHandleToEntPointer(observer) == pawn
                 });
-                let alive = life_state_offset.map_or_else(
+                let alive = schema.life_state.map_or_else(
                     || s2sdk::IsClientAlive(slot),
                     |offset| unsafe { read_schema::<u8>(pawn, offset) == 0 },
                 );
@@ -775,7 +758,7 @@ pub(crate) fn listener_origin(
             }
         }
     }
-    observer_target_origin(slot, observer_schema?)
+    observer_target_origin(slot, schema)
 }
 
 fn replaces_round_start(pending: Option<i32>, replacement: Option<i32>) -> bool {
@@ -853,10 +836,16 @@ unsafe extern "C" fn on_event(name: &Str, event: usize, _: bool) -> ResultType {
                 playback::stop_world(tracks);
             }
             "round_start" => {
-                refresh_observer_schema();
-                with_state(|state| state.live = true);
+                let Some(mut schema) = with_state(|state| state.observer_schema) else {
+                    return ResultType::Continue;
+                };
+                schema.resolve_missing();
                 let tick = s2sdk::GetGameTickCount();
-                with_state(|state| state.pending_round_start = Some(tick));
+                with_state(|state| {
+                    state.observer_schema = schema;
+                    state.live = true;
+                    state.pending_round_start = Some(tick);
+                });
             }
             "round_freeze_end" => {
                 dispatch(["freeze_end"], Target::All);
@@ -1068,9 +1057,7 @@ mod tests {
             precache: false,
             pending_round_start: None,
             special_round_bgm_tick: None,
-            observer_schema: None,
-            life_state_offset: None,
-            observer_pawn_offset: None,
+            observer_schema: ObserverSchema::default(),
         });
         REMOVE_COMMAND_SUCCEEDS.store(false, Ordering::SeqCst);
         UNHOOK_EVENT_RETRY.store(false, Ordering::SeqCst);
@@ -1192,9 +1179,7 @@ mod tests {
             precache: false,
             pending_round_start: None,
             special_round_bgm_tick: None,
-            observer_schema: None,
-            life_state_offset: None,
-            observer_pawn_offset: None,
+            observer_schema: ObserverSchema::default(),
         });
         let fire = |name: &str, event| unsafe { on_event(&Str::from_str(name), event, false) };
         EMISSIONS.lock().unwrap().clear();
@@ -1340,9 +1325,7 @@ mod tests {
             precache: false,
             pending_round_start: None,
             special_round_bgm_tick: None,
-            observer_schema: None,
-            life_state_offset: None,
-            observer_pawn_offset: None,
+            observer_schema: ObserverSchema::default(),
         });
         test();
         STATE.lock().unwrap().take();
@@ -1355,6 +1338,60 @@ mod tests {
             s2sdk::__s2sdk_EntIndexToEntHandle = None;
             s2sdk::__s2sdk_EmitSoundToClient = None;
         }
+    }
+
+    #[test]
+    fn round_start_caches_observer_offsets_until_map_end_and_retries_missing_fields() {
+        static LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        static TARGET_READY: AtomicBool = AtomicBool::new(false);
+        unsafe extern "C" fn offset(_: &Str, field: &Str) -> i32 {
+            let field = field.as_str();
+            LOOKUPS.lock().unwrap().push(field.to_owned());
+            if field == "m_hObserverTarget" && !TARGET_READY.load(Ordering::Relaxed) {
+                -1
+            } else {
+                0
+            }
+        }
+        unsafe extern "C" fn tick() -> i32 {
+            42
+        }
+        let take_lookups = || {
+            let mut lookups = std::mem::take(&mut *LOOKUPS.lock().unwrap());
+            lookups.sort_unstable();
+            lookups
+        };
+        let fields = [
+            "m_hObserverPawn",
+            "m_hObserverTarget",
+            "m_iObserverMode",
+            "m_lifeState",
+            "m_pObserverServices",
+        ];
+        with_player_test_state("{}", || {
+            unsafe {
+                s2sdk::__s2sdk_GetSchemaOffset = Some(offset);
+                s2sdk::__s2sdk_GetGameTickCount = Some(tick);
+            }
+            with_state(|state| state.live = false); // No map-start event after hot-load.
+            let round_start = || unsafe { on_event(&Str::from_str("round_start"), 1, false) };
+            round_start();
+            assert_eq!(take_lookups(), fields);
+
+            TARGET_READY.store(true, Ordering::Relaxed);
+            round_start();
+            assert_eq!(take_lookups(), ["m_hObserverTarget"]);
+            round_start();
+            assert!(take_lookups().is_empty());
+
+            unsafe { on_map_end() };
+            round_start();
+            assert_eq!(take_lookups(), fields);
+            unsafe {
+                s2sdk::__s2sdk_GetSchemaOffset = None;
+                s2sdk::__s2sdk_GetGameTickCount = None;
+            }
+        });
     }
 
     #[test]

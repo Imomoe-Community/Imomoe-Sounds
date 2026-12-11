@@ -388,6 +388,14 @@ mod tests {
     }
 
     #[test]
+    fn nonspatial_playlists_accept_explicit_spatial_false() {
+        let config = Config::parse(include_str!("../tests/fixtures/spatial-false.json")).unwrap();
+        for cue in ["kill", "combo.2", "round_end.ct", "weapons.taser"] {
+            assert!(!config.playlists[cue].spatial, "{cue}");
+        }
+    }
+
+    #[test]
     fn shipped_presets_parse_and_reject_obsolete_options_and_invalid_paths() {
         let native = Config::parse(include_str!(
             "../configs/imomoe_sounds/sounds.example.jsonc"
