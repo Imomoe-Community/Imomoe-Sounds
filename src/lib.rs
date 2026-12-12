@@ -1287,11 +1287,257 @@ mod tests {
     }
 
     #[test]
-    fn special_bgm_replaces_only_round_start_from_same_tick() {
-        assert!(replaces_round_start(Some(12), Some(12)));
-        assert!(!replaces_round_start(Some(12), Some(13)));
-        assert!(!replaces_round_start(Some(12), None));
-        assert!(!replaces_round_start(None, Some(12)));
+    fn only_a_successful_mode_bgm_on_the_round_start_tick_replaces_the_default() {
+        static TICK: AtomicI32 = AtomicI32::new(0);
+        static STOPS: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn tick() -> i32 {
+            TICK.load(Ordering::Relaxed)
+        }
+        unsafe extern "C" fn unavailable_schema(_: &Str, _: &Str) -> i32 {
+            -1
+        }
+        unsafe extern "C" fn stop(source: i32, event: &Str) {
+            STOPS
+                .lock()
+                .unwrap()
+                .push((source, event.as_str().to_owned()));
+        }
+        with_player_test_state(
+            r#"{
+                "workshop":{"id":1,"events":"soundevents/test.vsndevts","resources":{"Missing":"sounds/missing.vsnd"}},
+                "announcements":{
+                    "round_start":{"clips":["Default"]},
+                    "mode_bgm":{"clips":["Mode"],"interruptible":true},
+                    "unmounted_bgm":{"clips":["Missing"]}
+                }
+            }"#,
+            || {
+                unsafe {
+                    s2sdk::__s2sdk_GetGameTickCount = Some(tick);
+                    s2sdk::__s2sdk_GetSchemaOffset = Some(unavailable_schema);
+                    s2sdk::__s2sdk_StopSound = Some(stop);
+                }
+                with_state(|state| state.preferences.toggle(1002).1.unwrap());
+                let start_round = |tick| {
+                    TICK.store(tick, Ordering::Relaxed);
+                    unsafe { on_event(&Str::from_str("round_start"), 1, false) };
+                };
+                let next_frame = || {
+                    TICK.fetch_add(1, Ordering::Relaxed);
+                    unsafe { on_game_frame(false, false, false) };
+                };
+                let cases = [
+                    (42, true, "mode_bgm", true, &["Mode"][..]),
+                    (44, true, "unmounted_bgm", false, &["Default"][..]),
+                    (46, false, "mode_bgm", true, &["Mode", "Default"][..]),
+                ];
+                for (tick, dedicated, cue, played, clips) in cases {
+                    EMISSIONS.lock().unwrap().clear();
+                    start_round(tick);
+                    let cue = Str::from_str(cue);
+                    assert_eq!(
+                        if dedicated {
+                            BroadcastRoundStartCue(&cue)
+                        } else {
+                            BroadcastCue(&cue, 0)
+                        },
+                        played
+                    );
+                    next_frame();
+                    let expected: Vec<_> = clips
+                        .iter()
+                        .map(|&clip| (clip.to_owned(), vec![0, 2]))
+                        .collect();
+                    assert_eq!(
+                        *EMISSIONS.lock().unwrap(),
+                        expected,
+                        "round start tick {tick}"
+                    );
+                }
+
+                // A real BGM from the previous tick cannot suppress this round.
+                EMISSIONS.lock().unwrap().clear();
+                assert!(BroadcastRoundStartCue(&Str::from_str("mode_bgm")));
+                start_round(48);
+                next_frame();
+                assert_eq!(
+                    *EMISSIONS.lock().unwrap(),
+                    [("Mode".into(), vec![0, 2]), ("Default".into(), vec![0, 2]),]
+                );
+                // Prestart stops the emitted track (not its config key), once.
+                unsafe {
+                    on_event(&Str::from_str("round_prestart"), 1, false);
+                    on_event(&Str::from_str("round_prestart"), 1, false);
+                }
+                assert_eq!(*STOPS.lock().unwrap(), [(0, "Mode".into())]);
+                unsafe {
+                    s2sdk::__s2sdk_GetGameTickCount = None;
+                    s2sdk::__s2sdk_GetSchemaOffset = None;
+                    s2sdk::__s2sdk_StopSound = None;
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn workshop_manifest_precaches_only_discovered_assets_on_each_map() {
+        const ADDON: u64 = 3070244462;
+        const TABLE: &str = "soundevents/test.vsndevts_c";
+        const LEFT: &str = "sounds/left.vsnd_c";
+        const RIGHT: &str = "sounds/right.vsnd_c";
+        static MOUNTED: AtomicBool = AtomicBool::new(false);
+        static AVAILABLE: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        static READS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        static PRECACHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn addons() -> Arr<u64> {
+            let id = if MOUNTED.load(Ordering::Relaxed) {
+                ADDON
+            } else {
+                ADDON + 1
+            };
+            Arr::from_slice(&[id])
+        }
+        unsafe extern "C" fn read(path: &Str, path_id: &Str) -> Str {
+            READS
+                .lock()
+                .unwrap()
+                .push((path.as_str().to_owned(), path_id.as_str().to_owned()));
+            if AVAILABLE.lock().unwrap().contains(&path.as_str()) {
+                Str::from_str("\0compiled")
+            } else {
+                Str::new()
+            }
+        }
+        unsafe extern "C" fn precache(path: &Str) {
+            PRECACHED.lock().unwrap().push(path.as_str().to_owned());
+        }
+        unsafe extern "C" fn log(
+            _: plugify::StrView,
+            _: plugify::Severity,
+            _: &plugify::SourceLocation,
+        ) {
+        }
+
+        with_player_test_state(
+            r#"{
+              "workshop": {
+                "id": 3070244462,
+                "events": "soundevents/test.vsndevts",
+                "resources": {
+                  "Addon.Left": "sounds/left.vsnd",
+                  "Addon.Right": "sounds/right.vsnd"
+                }
+              },
+              "announcements": {
+                "left": {"clips": ["Addon.Left"]},
+                "right": {"clips": ["Addon.Right"]},
+                "native": {"clips": ["Native"]}
+              }
+            }"#,
+            || {
+                plugify::PLUGIN.get_or_init(|| plugify::PluginInfo {
+                    id: 0,
+                    name: "imomoe_sounds".into(),
+                    description: String::new(),
+                    version: String::new(),
+                    author: String::new(),
+                    website: String::new(),
+                    license: String::new(),
+                    location: String::new(),
+                    dependencies: Vec::new(),
+                });
+                plugify::plugin::init_log(log as *const () as usize);
+                unsafe {
+                    s2sdk::__s2sdk_GetServerAddons = Some(addons);
+                    s2sdk::__s2sdk_ReadFileVPK = Some(read);
+                    s2sdk::__s2sdk_Precache = Some(precache);
+                }
+                EMISSIONS.lock().unwrap().clear();
+                let broadcast = |cue| BroadcastCue(&Str::from_str(cue), 0);
+                fn assert_table_then_assets<T: Ord + std::fmt::Debug>(
+                    mut observed: Vec<T>,
+                    mut expected: Vec<T>,
+                ) {
+                    assert_eq!(observed.first(), expected.first());
+                    // Keep the table-first check without requiring sibling assets to be ordered.
+                    observed.sort_unstable();
+                    expected.sort_unstable();
+                    assert_eq!(observed, expected);
+                }
+                let verify = |reads: &[&str], precached: &[&str], left: bool, right: bool| {
+                    let observed = std::mem::take(&mut *READS.lock().unwrap());
+                    assert_table_then_assets(
+                        observed,
+                        reads
+                            .iter()
+                            .map(|path| (path.to_string(), "GAME".into()))
+                            .collect::<Vec<_>>(),
+                    );
+                    assert_table_then_assets(
+                        std::mem::take(&mut *PRECACHED.lock().unwrap()),
+                        precached.iter().map(|path| path.to_string()).collect(),
+                    );
+                    assert_eq!(broadcast("left"), left);
+                    assert_eq!(broadcast("right"), right);
+                    assert!(broadcast("native"));
+                    let events = std::mem::take(&mut *EMISSIONS.lock().unwrap());
+                    let expected = [
+                        ("Addon.Left", left),
+                        ("Addon.Right", right),
+                        ("Native", true),
+                    ];
+                    assert_eq!(
+                        events
+                            .iter()
+                            .map(|(name, _)| name.as_str())
+                            .collect::<Vec<_>>(),
+                        expected
+                            .into_iter()
+                            .filter_map(|(event, played)| played.then_some(event))
+                            .collect::<Vec<_>>()
+                    );
+                };
+
+                *AVAILABLE.lock().unwrap() = vec![TABLE, LEFT, RIGHT];
+                unsafe { on_manifest() };
+                verify(&[], &[], false, false);
+
+                let load_map = |files: &[&'static str]| {
+                    *AVAILABLE.lock().unwrap() = files.to_vec();
+                    unsafe {
+                        on_map_end();
+                        on_manifest();
+                        on_map_start()
+                    };
+                };
+                MOUNTED.store(true, Ordering::Relaxed);
+                load_map(&[TABLE, LEFT]);
+                verify(
+                    &[TABLE, LEFT, RIGHT],
+                    &["soundevents/test.vsndevts", "sounds/left.vsnd"],
+                    true,
+                    false,
+                );
+
+                load_map(&[LEFT, RIGHT]); // Individual files cannot compensate for a missing event table.
+                verify(&[TABLE], &[], false, false);
+
+                load_map(&[TABLE, RIGHT]);
+                verify(
+                    &[TABLE, LEFT, RIGHT],
+                    &["soundevents/test.vsndevts", "sounds/right.vsnd"],
+                    false,
+                    true,
+                );
+
+                unsafe {
+                    s2sdk::__s2sdk_GetServerAddons = None;
+                    s2sdk::__s2sdk_ReadFileVPK = None;
+                    s2sdk::__s2sdk_Precache = None;
+                }
+            },
+        );
     }
 
     pub(super) fn with_player_test_state(config: &str, test: impl FnOnce()) {
