@@ -184,10 +184,7 @@ impl Config {
                         name.as_str(),
                         "round_end.ct" | "round_end.t" | "round_end.draw"
                     );
-                if (!cue_component(&name) && !round_result)
-                    || (prefix.is_empty()
-                        && matches!(name.as_str(), "streak" | "combo" | "headshot_streak"))
-                {
+                if !cue_component(&name) && !round_result {
                     return Err(format!("{cue}: invalid cue component").into());
                 }
                 if round_result && list.audience != Audience::All {
@@ -244,14 +241,15 @@ impl Config {
         {
             return Err(format!("{name}: this player cue must be nonspatial").into());
         }
-        if tactical && !list.spatial
-            || list.spatial && !tactical && !name.starts_with("funrounds.flavor.")
-            || list.distance.is_some() && !list.spatial && !tactical
-            || (tactical || list.spatial) && (list.interruptible || list.audience != Audience::All)
-            || list
-                .distance
-                .is_some_and(|distance| !distance.is_finite() || distance <= 0.0)
-        {
+        let valid = if list.spatial {
+            (tactical || name.starts_with("funrounds.flavor."))
+                && !list.interruptible
+                && list.audience == Audience::All
+                && list.distance.is_none_or(|d| d.is_finite() && d > 0.0)
+        } else {
+            !tactical && list.distance.is_none()
+        };
+        if !valid {
             return Err(format!("{name}: invalid spatial settings or audience").into());
         }
         Ok(())
@@ -385,6 +383,17 @@ mod tests {
                 .is_ok()
         );
         assert!(Config::parse(r#"{"funrounds":{"flavor":{"player_blind":{"clips":[]},"regeneration":{"spatial":false,"clips":[]}}}}"#).is_ok());
+    }
+
+    #[test]
+    fn distance_requires_spatial_playback_and_tactical_cues_require_it_even_without_a_cap() {
+        for invalid in [
+            r#"{"announcements":{"kill":{"clips":[],"distance":500}}}"#,
+            r#"{"funrounds":{"tactical":{"ghost_breath":{"clips":[]}}}}"#,
+            r#"{"funrounds":{"flavor":{"other":{"clips":[],"spatial":true,"audience":"actor"}}}}"#,
+        ] {
+            assert!(Config::parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

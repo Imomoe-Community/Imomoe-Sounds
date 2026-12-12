@@ -105,11 +105,17 @@ impl Playback {
 
     pub fn tactical_ready(&self, name: &str) -> bool {
         name.starts_with("funrounds.tactical.")
-            && self.config.playlists.get(name).is_some_and(|list| {
-                list.clips
-                    .iter()
-                    .any(|clip| clip_available(clip, self.config.workshop.as_ref(), &self.mounted))
-            })
+            && self
+                .config
+                .playlists
+                .get(name)
+                .is_some_and(|list| self.has_clip(list))
+    }
+
+    fn has_clip(&self, list: &Playlist) -> bool {
+        list.clips
+            .iter()
+            .any(|clip| clip_available(clip, self.config.workshop.as_ref(), &self.mounted))
     }
 
     pub fn reset_map(&mut self) {
@@ -394,7 +400,7 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
             continue;
         };
         let tactical = name.starts_with("funrounds.tactical.");
-        if tactical != target.tactical() || spatial.is_some() != (tactical || list.spatial) {
+        if tactical != target.tactical() || spatial.is_some() != list.spatial {
             continue;
         }
 
@@ -405,12 +411,8 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
 
         // Select the highest-priority configured, available playlist before applying
         // per-listener preferences. A muted actor must not change the cue everyone else hears.
-        if !with_state(|state| {
-            list.clips
-                .iter()
-                .any(|clip| clip_available(clip, config.workshop.as_ref(), &state.playback.mounted))
-        })
-        .unwrap_or(false)
+        if config.workshop.is_some()
+            && !with_state(|state| state.playback.has_clip(list)).unwrap_or(false)
         {
             continue;
         }
