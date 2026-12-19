@@ -25,7 +25,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
-      "description": "Set to use the shared prefix for !sound chat replies; omit for plain replies."
+      "description": "Set to use the shared prefix for !sound and !stop chat replies; omit for plain replies."
     },
     "announcements": {
       "type": "object",
@@ -148,6 +148,7 @@
             "chrono_teleport": { "$ref": "#/$defs/tactical" },
             "chrono_stasis_lock": { "$ref": "#/$defs/tactical" },
             "chrono_stasis_kill": { "$ref": "#/$defs/tactical" },
+            "chrono_switch": { "$ref": "#/$defs/tactical" },
             "grapple_attach": { "$ref": "#/$defs/tactical" },
             "grapple_release": { "$ref": "#/$defs/tactical" },
             "explosive_bullet": { "$ref": "#/$defs/tactical" },
@@ -161,7 +162,9 @@
             "c4_revenge_explosion": { "$ref": "#/$defs/tactical" },
             "c4_revenge_retire": { "$ref": "#/$defs/tactical" },
             "chicken_idle": { "$ref": "#/$defs/tactical" },
-            "chicken_panic": { "$ref": "#/$defs/tactical" }
+            "chicken_panic": { "$ref": "#/$defs/tactical" },
+            "nuke_warning": { "$ref": "#/$defs/tactical" },
+            "nuke_explosion": { "$ref": "#/$defs/tactical" }
           },
           "propertyNames": {
             "pattern": "^[^\\s.]+$"
@@ -364,7 +367,8 @@
           }
         },
         "spatial": {
-          "const": true
+          "type": "boolean",
+          "default": false
         },
         "distance": {
           "type": "number",
@@ -372,9 +376,23 @@
         }
       },
       "required": [
-        "clips",
-        "spatial"
-      ]
+        "clips"
+      ],
+      "if": {
+        "required": [
+          "distance"
+        ]
+      },
+      "then": {
+        "required": [
+          "spatial"
+        ],
+        "properties": {
+          "spatial": {
+            "const": true
+          }
+        }
+      }
     }
   }
 }

@@ -36,6 +36,7 @@ const EVENTS: &[&str] = &[
     "player_disconnect",
 ];
 const SOUND_COMMAND: &str = "sound";
+const STOP_COMMAND: &str = "stop";
 const EXCLUSIVE_CONVAR: &str = "imomoe_sounds_exclusive";
 const EXCLUSIVE_DEFAULT: bool = true;
 const CVAR_CONFIG: &str = "imomoe/imomoe_sounds.cfg";
@@ -63,10 +64,19 @@ struct State {
     lifecycle_hooks: Vec<LifecycleHook>,
     hooks: Vec<&'static str>,
     sound_registered: bool,
+    stop_registration: StopRegistration,
     precache: bool,
     pending_round_start: Option<i32>,
     special_round_bgm_tick: Option<i32>,
     observer_schema: ObserverSchema,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum StopRegistration {
+    #[default]
+    None,
+    Listener,
+    ConsoleCommand,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -296,6 +306,7 @@ fn prepare_state() -> Result<State, Box<dyn Error>> {
         lifecycle_hooks: Vec::new(),
         hooks: Vec::new(),
         sound_registered: false,
+        stop_registration: StopRegistration::None,
         precache,
         pending_round_start: None,
         special_round_bgm_tick: None,
@@ -377,6 +388,11 @@ fn start_inner() -> Result<(), Box<dyn Error>> {
     if !registered {
         plugify::warning!("imomoe_sounds: !sound is already in use or could not be registered");
     }
+    let stop_registration = register_stop_command();
+    with_state(|state| state.stop_registration = stop_registration);
+    if stop_registration == StopRegistration::None {
+        plugify::warning!("imomoe_sounds: !stop is already in use or could not be registered");
+    }
     if exclusive_registered {
         if unsafe { std::ptr::addr_of!(s2sdk::__s2sdk_GetCurrentMap).read() }.is_none() {
             plugify::warning!("imomoe_sounds: ConVar CFG map reload requires S2SDK GetCurrentMap");
@@ -389,6 +405,32 @@ fn start_inner() -> Result<(), Box<dyn Error>> {
         );
     }
     Ok(())
+}
+
+fn register_stop_command() -> StopRegistration {
+    let listener_ready = unsafe {
+        std::ptr::addr_of!(s2sdk::__s2sdk_AddCommandListener)
+            .read()
+            .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_RemoveCommandListener)
+                .read()
+                .is_some()
+    };
+    if listener_ready
+        && s2sdk::AddCommandListener(&Str::from_str(STOP_COMMAND), on_stop_command, HookMode::Pre)
+    {
+        return StopRegistration::Listener;
+    }
+    if s2sdk::AddConsoleCommand(
+        &Str::from_str(STOP_COMMAND),
+        &Str::from_str("Stop currently playing sounds and music"),
+        ConVarFlag::ClientCanExecute,
+        on_stop_command,
+        HookMode::Pre,
+    ) {
+        return StopRegistration::ConsoleCommand;
+    }
+    StopRegistration::None
 }
 
 fn register_lifecycle_hook(hook: LifecycleHook, register: impl FnOnce()) {
@@ -440,15 +482,41 @@ fn cleanup() -> Result<(), Box<dyn Error>> {
     }
 
     let mut errors = Vec::new();
-    let (sound_registered, hooks) =
-        with_cleanup_state(|state| (state.sound_registered, state.hooks.clone()))
-            .expect("state was present at cleanup start");
+    let (sound_registered, stop_registration, hooks) = with_cleanup_state(|state| {
+        (
+            state.sound_registered,
+            state.stop_registration,
+            state.hooks.clone(),
+        )
+    })
+    .expect("state was present at cleanup start");
     if sound_registered {
         if s2sdk::RemoveCommand(&Str::from_str(SOUND_COMMAND), on_sound_command) {
             with_cleanup_state(|state| state.sound_registered = false);
         } else {
             errors.push(format!("cannot remove command {SOUND_COMMAND}"));
         }
+    }
+    match stop_registration {
+        StopRegistration::Listener => {
+            if s2sdk::RemoveCommandListener(
+                &Str::from_str(STOP_COMMAND),
+                on_stop_command,
+                HookMode::Pre,
+            ) {
+                with_cleanup_state(|state| state.stop_registration = StopRegistration::None);
+            } else {
+                errors.push(format!("cannot remove command listener {STOP_COMMAND}"));
+            }
+        }
+        StopRegistration::ConsoleCommand => {
+            if s2sdk::RemoveCommand(&Str::from_str(STOP_COMMAND), on_stop_command) {
+                with_cleanup_state(|state| state.stop_registration = StopRegistration::None);
+            } else {
+                errors.push(format!("cannot remove command {STOP_COMMAND}"));
+            }
+        }
+        StopRegistration::None => {}
     }
     for event in hooks {
         match s2sdk::UnhookEvent(&Str::from_str(event), on_event, event_mode(event)) {
@@ -596,6 +664,14 @@ fn steam_id(slot: i32) -> Option<u64> {
     (id != 0).then_some(id)
 }
 
+fn reply_prefix(context: ConCommandContext, prefix_replies: bool) -> String {
+    if context == ConCommandContext::Chat && prefix_replies {
+        chat_prefix::draw().unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
 unsafe extern "C" fn on_sound_command(
     slot: i32,
     context: ConCommandContext,
@@ -604,6 +680,14 @@ unsafe extern "C" fn on_sound_command(
     boundary("!sound", ResultType::Continue, || {
         toggle_sound(slot, context)
     })
+}
+
+unsafe extern "C" fn on_stop_command(
+    slot: i32,
+    context: ConCommandContext,
+    _: &Arr<Str>,
+) -> ResultType {
+    boundary("!stop", ResultType::Continue, || stop_sound(slot, context))
 }
 
 fn toggle_sound(slot: i32, context: ConCommandContext) -> ResultType {
@@ -618,11 +702,10 @@ fn toggle_sound(slot: i32, context: ConCommandContext) -> ResultType {
     }) else {
         return ResultType::Continue;
     };
-    let mut message = if context == ConCommandContext::Chat && prefix_replies {
-        chat_prefix::draw().unwrap_or_default()
-    } else {
-        String::new()
-    };
+    if !enabled {
+        playback::stop_client_sounds(slot);
+    }
+    let mut message = reply_prefix(context, prefix_replies);
     let chinese = s2sdk::GetClientLanguageCode(slot)
         .as_str()
         .starts_with("zh");
@@ -643,6 +726,28 @@ fn toggle_sound(slot: i32, context: ConCommandContext) -> ResultType {
             " (this session; saving failed)"
         });
     }
+    s2sdk::ReplyToCommand(context, slot, &Str::from_str(&message));
+    ResultType::Handled
+}
+
+fn stop_sound(slot: i32, context: ConCommandContext) -> ResultType {
+    if steam_id(slot).is_none() {
+        return ResultType::Continue;
+    }
+    let Some(prefix_replies) = with_state(|state| state.playback.config.prefix_sound_replies)
+    else {
+        return ResultType::Continue;
+    };
+    playback::stop_client_sounds(slot);
+    let mut message = reply_prefix(context, prefix_replies);
+    let chinese = s2sdk::GetClientLanguageCode(slot)
+        .as_str()
+        .starts_with("zh");
+    message.push_str(if chinese {
+        "已停止当前播放的音效"
+    } else {
+        "Stopped currently playing sounds."
+    });
     s2sdk::ReplyToCommand(context, slot, &Str::from_str(&message));
     ResultType::Handled
 }
@@ -1054,6 +1159,7 @@ mod tests {
             lifecycle_hooks: Vec::new(),
             hooks: vec!["player_death", "round_end"],
             sound_registered: true,
+            stop_registration: StopRegistration::ConsoleCommand,
             precache: false,
             pending_round_start: None,
             special_round_bgm_tick: None,
@@ -1176,6 +1282,7 @@ mod tests {
             lifecycle_hooks: Vec::new(),
             hooks: Vec::new(),
             sound_registered: false,
+            stop_registration: StopRegistration::None,
             precache: false,
             pending_round_start: None,
             special_round_bgm_tick: None,
@@ -1568,6 +1675,7 @@ mod tests {
             lifecycle_hooks: Vec::new(),
             hooks: Vec::new(),
             sound_registered: false,
+            stop_registration: StopRegistration::None,
             precache: false,
             pending_round_start: None,
             special_round_bgm_tick: None,
@@ -2036,5 +2144,247 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn sound_off_and_stop_command_stop_only_that_client_and_tactical_broadcast_bypasses_mute() {
+        static STOP_MSGS: Mutex<Vec<(i32, u32, i32)>> = Mutex::new(Vec::new());
+        static NEXT_MSG: AtomicI32 = AtomicI32::new(1);
+        static PENDING: Mutex<Vec<(usize, i32, u32, i32)>> = Mutex::new(Vec::new());
+        static REPLIES: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn find_msg(name: &Str) -> i16 {
+            if name.as_str() == "CMsgSosStopSoundEventHash" {
+                212
+            } else {
+                0
+            }
+        }
+        unsafe extern "C" fn create_msg(id: i16) -> usize {
+            assert_eq!(id, 212);
+            NEXT_MSG.fetch_add(1, Ordering::Relaxed) as usize
+        }
+        unsafe extern "C" fn add_recipient(msg: usize, slot: i32) {
+            PENDING.lock().unwrap().push((msg, slot, 0, -1));
+        }
+        unsafe extern "C" fn set_u32(msg: usize, field: &Str, value: u32) -> bool {
+            if field.as_str() != "soundevent_hash" {
+                return false;
+            }
+            if let Some(entry) = PENDING.lock().unwrap().iter_mut().find(|e| e.0 == msg) {
+                entry.2 = value;
+                return true;
+            }
+            false
+        }
+        unsafe extern "C" fn set_i32(msg: usize, field: &Str, value: i32) -> bool {
+            if field.as_str() != "source_entity_index" {
+                return false;
+            }
+            if let Some(entry) = PENDING.lock().unwrap().iter_mut().find(|e| e.0 == msg) {
+                entry.3 = value;
+                return true;
+            }
+            false
+        }
+        unsafe extern "C" fn send_msg(msg: usize) {
+            if let Some((_, slot, hash, ent)) =
+                PENDING.lock().unwrap().iter().copied().find(|e| e.0 == msg)
+            {
+                STOP_MSGS.lock().unwrap().push((slot, hash, ent));
+            }
+        }
+        unsafe extern "C" fn destroy_msg(msg: usize) {
+            PENDING.lock().unwrap().retain(|e| e.0 != msg);
+        }
+        unsafe extern "C" fn lang(_: i32) -> Str {
+            Str::from_str("en")
+        }
+        unsafe extern "C" fn reply(_: ConCommandContext, slot: i32, text: &Str) {
+            REPLIES
+                .lock()
+                .unwrap()
+                .push((slot, text.as_str().to_owned()));
+        }
+        let cfg = r#"{
+            "announcements":{"round_start":{"clips":["BgmTrack"]}},
+            "funrounds":{"tactical":{"nuke_warning":{"spatial":false,"clips":["NukeWarn"]}}}
+        }"#;
+        with_player_test_state(cfg, || {
+            unsafe {
+                s2sdk::__s2sdk_UserMessageFindMessageIdByName = Some(find_msg);
+                s2sdk::__s2sdk_UserMessageCreateFromId = Some(create_msg);
+                s2sdk::__s2sdk_UserMessageAddRecipient = Some(add_recipient);
+                s2sdk::__s2sdk_PbSetUInt32 = Some(set_u32);
+                s2sdk::__s2sdk_PbSetInt32 = Some(set_i32);
+                s2sdk::__s2sdk_UserMessageSend = Some(send_msg);
+                s2sdk::__s2sdk_UserMessageDestroy = Some(destroy_msg);
+                s2sdk::__s2sdk_GetClientLanguageCode = Some(lang);
+                s2sdk::__s2sdk_ReplyToCommand = Some(reply);
+            }
+            EMISSIONS.lock().unwrap().clear();
+            STOP_MSGS.lock().unwrap().clear();
+            REPLIES.lock().unwrap().clear();
+
+            assert!(dispatch(["round_start"], Target::All));
+            assert!(BroadcastCue(
+                &Str::from_str("funrounds.tactical.nuke_warning"),
+                0
+            ));
+
+            // !stop sends stop only to slot 0 and only for the non-tactical sound, without muting.
+            assert_eq!(stop_sound(0, ConCommandContext::Chat), ResultType::Handled);
+            assert_eq!(
+                *STOP_MSGS.lock().unwrap(),
+                [(0, playback::sound_event_hash("BgmTrack"), 0)]
+            );
+            assert!(with_state(|s| s.preferences.enabled(1001)).unwrap());
+
+            // Toggling !sound OFF for slot 1 stops slot 1's active non-tactical sound immediately.
+            EMISSIONS.lock().unwrap().clear();
+            STOP_MSGS.lock().unwrap().clear();
+            assert!(dispatch(["round_start"], Target::All));
+            assert_eq!(
+                toggle_sound(1, ConCommandContext::Chat),
+                ResultType::Handled
+            );
+            assert_eq!(
+                *STOP_MSGS.lock().unwrap(),
+                [(1, playback::sound_event_hash("BgmTrack"), 0)]
+            );
+            assert!(!with_state(|s| s.preferences.enabled(1002)).unwrap());
+
+            // Non-spatial tactical broadcast still reaches muted slot 1.
+            EMISSIONS.lock().unwrap().clear();
+            assert!(BroadcastCue(
+                &Str::from_str("funrounds.tactical.nuke_warning"),
+                0
+            ));
+            assert_eq!(
+                *EMISSIONS.lock().unwrap(),
+                [("NukeWarn".into(), vec![0, 1, 2])]
+            );
+
+            // Regular announcements skip muted slot 1.
+            EMISSIONS.lock().unwrap().clear();
+            assert!(dispatch(["round_start"], Target::All));
+            assert_eq!(
+                *EMISSIONS.lock().unwrap(),
+                [("BgmTrack".into(), vec![0, 2])]
+            );
+
+            unsafe {
+                s2sdk::__s2sdk_UserMessageFindMessageIdByName = None;
+                s2sdk::__s2sdk_UserMessageCreateFromId = None;
+                s2sdk::__s2sdk_UserMessageAddRecipient = None;
+                s2sdk::__s2sdk_PbSetUInt32 = None;
+                s2sdk::__s2sdk_PbSetInt32 = None;
+                s2sdk::__s2sdk_UserMessageSend = None;
+                s2sdk::__s2sdk_UserMessageDestroy = None;
+                s2sdk::__s2sdk_GetClientLanguageCode = None;
+                s2sdk::__s2sdk_ReplyToCommand = None;
+            }
+        });
+    }
+
+    #[test]
+    fn stop_uses_command_listener_preserves_console_stop_and_retries_listener_removal() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        crate::test_support::init_plugify_values();
+        static LISTENER_ADDED: AtomicBool = AtomicBool::new(false);
+        static CONSOLE_ADDED: AtomicBool = AtomicBool::new(false);
+        static REMOVE_LISTENER_SUCCEEDS: AtomicBool = AtomicBool::new(false);
+        static REMOVE_LISTENER_CALLS: AtomicBool = AtomicBool::new(false);
+        unsafe extern "C" fn add_listener(
+            name: &Str,
+            _cb: s2sdk::ConCommandCallback,
+            mode: HookMode,
+        ) -> bool {
+            if name.as_str() == STOP_COMMAND && mode == HookMode::Pre {
+                LISTENER_ADDED.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        }
+        unsafe extern "C" fn add_console(
+            _name: &Str,
+            _desc: &Str,
+            _flags: ConVarFlag,
+            _cb: s2sdk::ConCommandCallback,
+            _mode: HookMode,
+        ) -> bool {
+            CONSOLE_ADDED.store(true, Ordering::SeqCst);
+            false
+        }
+        unsafe extern "C" fn remove_listener(
+            name: &Str,
+            _cb: s2sdk::ConCommandCallback,
+            mode: HookMode,
+        ) -> bool {
+            REMOVE_LISTENER_CALLS.store(true, Ordering::SeqCst);
+            name.as_str() == STOP_COMMAND
+                && mode == HookMode::Pre
+                && REMOVE_LISTENER_SUCCEEDS.load(Ordering::SeqCst)
+        }
+        LISTENER_ADDED.store(false, Ordering::SeqCst);
+        CONSOLE_ADDED.store(false, Ordering::SeqCst);
+        REMOVE_LISTENER_SUCCEEDS.store(false, Ordering::SeqCst);
+        REMOVE_LISTENER_CALLS.store(false, Ordering::SeqCst);
+        unsafe {
+            s2sdk::__s2sdk_AddCommandListener = Some(add_listener);
+            s2sdk::__s2sdk_RemoveCommandListener = Some(remove_listener);
+            s2sdk::__s2sdk_AddConsoleCommand = Some(add_console);
+            s2sdk::__s2sdk_GetMaxClients = Some(max_clients);
+        }
+        let registration = register_stop_command();
+        assert_eq!(registration, StopRegistration::Listener);
+        assert!(LISTENER_ADDED.load(Ordering::SeqCst));
+        assert!(!CONSOLE_ADDED.load(Ordering::SeqCst));
+
+        let dir = tempfile::tempdir().unwrap();
+        let prefs_path = dir.path().join("prefs.json");
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
+            thread: thread::current().id(),
+            playback: Playback::new(Config::parse("{}").unwrap()).unwrap(),
+            preferences: Preferences::new(prefs_path, true),
+            combat: Combat::default(),
+            warmup_combat: Combat::default(),
+            teammates_are_enemies: 0,
+            exclusive_convar: 0,
+            cvar_map: None,
+            live: true,
+            closing: false,
+            lifecycle_hooks: Vec::new(),
+            hooks: Vec::new(),
+            sound_registered: false,
+            stop_registration: registration,
+            precache: false,
+            pending_round_start: None,
+            special_round_bgm_tick: None,
+            observer_schema: ObserverSchema::default(),
+        });
+        assert_eq!(
+            stop_sound(-1, ConCommandContext::Console),
+            ResultType::Continue
+        );
+        assert!(end().is_err());
+        assert!(REMOVE_LISTENER_CALLS.load(Ordering::SeqCst));
+        assert_eq!(
+            STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|s| s.stop_registration),
+            Some(StopRegistration::Listener)
+        );
+        REMOVE_LISTENER_SUCCEEDS.store(true, Ordering::SeqCst);
+        assert!(end().is_ok());
+        assert!(STATE.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        unsafe {
+            s2sdk::__s2sdk_AddCommandListener = None;
+            s2sdk::__s2sdk_RemoveCommandListener = None;
+            s2sdk::__s2sdk_AddConsoleCommand = None;
+            s2sdk::__s2sdk_GetMaxClients = None;
+        }
     }
 }

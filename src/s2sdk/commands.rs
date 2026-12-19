@@ -81,3 +81,49 @@ pub type _RemoveCommand = unsafe extern "C" fn(&Str, ConCommandCallback) -> bool
 #[allow(dead_code, non_upper_case_globals)]
 #[unsafe(no_mangle)]
 pub static mut __s2sdk_RemoveCommand: Option<_RemoveCommand> = None;
+
+/// Adds a callback that will fire when a command is sent to the server.
+///
+/// # Arguments
+/// * `name` - (string): The name of the command.
+/// * `callback` - (function): The callback function that will be invoked when the command is executed.
+/// * `type_` - (uint8): Whether the hook was in post mode (after processing) or pre mode (before processing).
+///
+/// # Returns - (bool):
+/// Returns true if the callback was successfully added, false otherwise.
+#[track_caller]
+#[allow(dead_code, non_snake_case)]
+pub fn AddCommandListener(name: &Str, callback: ConCommandCallback, type_: HookMode) -> bool {
+    unsafe {
+        __s2sdk_AddCommandListener.expect("AddCommandListener function was not found")(
+            name, callback, type_,
+        )
+    }
+}
+pub type _AddCommandListener = unsafe extern "C" fn(&Str, ConCommandCallback, HookMode) -> bool;
+#[allow(dead_code, non_upper_case_globals)]
+#[unsafe(no_mangle)]
+pub static mut __s2sdk_AddCommandListener: Option<_AddCommandListener> = None;
+
+/// Removes a callback that fires when a command is sent to the server.
+///
+/// # Arguments
+/// * `name` - (string): The name of the command.
+/// * `callback` - (function): The callback function to be removed.
+/// * `type_` - (uint8): Whether the hook was in post mode (after processing) or pre mode (before processing).
+///
+/// # Returns - (bool):
+/// Returns true if the callback was successfully removed, false otherwise.
+#[track_caller]
+#[allow(dead_code, non_snake_case)]
+pub fn RemoveCommandListener(name: &Str, callback: ConCommandCallback, type_: HookMode) -> bool {
+    unsafe {
+        __s2sdk_RemoveCommandListener.expect("RemoveCommandListener function was not found")(
+            name, callback, type_,
+        )
+    }
+}
+pub type _RemoveCommandListener = unsafe extern "C" fn(&Str, ConCommandCallback, HookMode) -> bool;
+#[allow(dead_code, non_upper_case_globals)]
+#[unsafe(no_mangle)]
+pub static mut __s2sdk_RemoveCommandListener: Option<_RemoveCommandListener> = None;

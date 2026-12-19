@@ -334,6 +334,68 @@
       }
     },
     {
+      "name": "AddCommandListener",
+      "group": "Commands",
+      "description": "Adds a callback that will fire when a command is sent to the server.",
+      "funcName": "AddCommandListener",
+      "paramTypes": [
+        {
+          "name": "name",
+          "type": "string",
+          "ref": false,
+          "description": "The name of the command."
+        },
+        {
+          "name": "callback",
+          "type": "function",
+          "ref": false,
+          "description": "The callback function that will be invoked when the command is executed.",
+          "prototype": "ConCommandCallback"
+        },
+        {
+          "type": "uint8",
+          "name": "type",
+          "description": "Whether the hook was in post mode (after processing) or pre mode (before processing).",
+          "enum": "HookMode"
+        }
+      ],
+      "retType": {
+        "type": "bool",
+        "description": "Returns true if the callback was successfully added, false otherwise."
+      }
+    },
+    {
+      "name": "RemoveCommandListener",
+      "group": "Commands",
+      "description": "Removes a callback that fires when a command is sent to the server.",
+      "funcName": "RemoveCommandListener",
+      "paramTypes": [
+        {
+          "name": "name",
+          "type": "string",
+          "ref": false,
+          "description": "The name of the command."
+        },
+        {
+          "name": "callback",
+          "type": "function",
+          "ref": false,
+          "description": "The callback function to be removed.",
+          "prototype": "ConCommandCallback"
+        },
+        {
+          "type": "uint8",
+          "name": "type",
+          "description": "Whether the hook was in post mode (after processing) or pre mode (before processing).",
+          "enum": "HookMode"
+        }
+      ],
+      "retType": {
+        "type": "bool",
+        "description": "Returns true if the callback was successfully removed, false otherwise."
+      }
+    },
+    {
       "name": "ReplyToCommand",
       "group": "Console",
       "description": "Sends a reply message to a player or to the server console depending on the command context.",
@@ -985,6 +1047,159 @@
       "retType": {
         "type": "uint64",
         "description": "A handle to the created console variable data."
+      }
+    },
+    {
+      "name": "UserMessageCreateFromId",
+      "group": "Protobuf",
+      "description": "Creates a UserMessage from a message ID.",
+      "funcName": "UserMessageCreateFromId",
+      "paramTypes": [
+        {
+          "name": "messageId",
+          "type": "int16",
+          "ref": false,
+          "description": "The ID of the message."
+        }
+      ],
+      "retType": {
+        "type": "ptr64",
+        "description": "A pointer to the newly created UserMessage."
+      }
+    },
+    {
+      "name": "UserMessageDestroy",
+      "group": "Protobuf",
+      "description": "Destroys a UserMessage and frees its memory.",
+      "funcName": "UserMessageDestroy",
+      "paramTypes": [
+        {
+          "name": "userMessage",
+          "type": "ptr64",
+          "ref": false,
+          "description": "The UserMessage to destroy."
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
+    {
+      "name": "UserMessageSend",
+      "group": "Protobuf",
+      "description": "Sends a UserMessage to the specified recipients.",
+      "funcName": "UserMessageSend",
+      "paramTypes": [
+        {
+          "name": "userMessage",
+          "type": "ptr64",
+          "ref": false,
+          "description": "The UserMessage to send."
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
+    {
+      "name": "UserMessageFindMessageIdByName",
+      "group": "Protobuf",
+      "description": "Finds a message ID by its name.",
+      "funcName": "UserMessageFindMessageIdByName",
+      "paramTypes": [
+        {
+          "name": "messageName",
+          "type": "string",
+          "ref": false,
+          "description": "The name of the message."
+        }
+      ],
+      "retType": {
+        "type": "int16",
+        "description": "The ID of the message, or 0 if the message was not found."
+      }
+    },
+    {
+      "name": "UserMessageAddRecipient",
+      "group": "Protobuf",
+      "description": "Adds a single recipient (player) to the UserMessage.",
+      "funcName": "UserMessageAddRecipient",
+      "paramTypes": [
+        {
+          "name": "userMessage",
+          "type": "ptr64",
+          "ref": false,
+          "description": "The UserMessage instance."
+        },
+        {
+          "name": "playerSlot",
+          "type": "int32",
+          "ref": false,
+          "description": "The slot index of the player to add as a recipient."
+        }
+      ],
+      "retType": {
+        "type": "void"
+      }
+    },
+    {
+      "name": "PbSetInt32",
+      "group": "Protobuf",
+      "description": "Sets a 32-bit integer value for a field in the UserMessage.",
+      "funcName": "PbSetInt32",
+      "paramTypes": [
+        {
+          "name": "userMessage",
+          "type": "ptr64",
+          "ref": false,
+          "description": "The UserMessage instance."
+        },
+        {
+          "name": "fieldName",
+          "type": "string",
+          "ref": false,
+          "description": "The name of the field."
+        },
+        {
+          "name": "value",
+          "type": "int32",
+          "ref": false,
+          "description": "The value to set."
+        }
+      ],
+      "retType": {
+        "type": "bool",
+        "description": "True if the field was successfully set, false otherwise."
+      }
+    },
+    {
+      "name": "PbSetUInt32",
+      "group": "Protobuf",
+      "description": "Sets an unsigned 32-bit integer value for a field in the UserMessage.",
+      "funcName": "PbSetUInt32",
+      "paramTypes": [
+        {
+          "name": "userMessage",
+          "type": "ptr64",
+          "ref": false,
+          "description": "The UserMessage instance."
+        },
+        {
+          "name": "fieldName",
+          "type": "string",
+          "ref": false,
+          "description": "The name of the field."
+        },
+        {
+          "name": "value",
+          "type": "uint32",
+          "ref": false,
+          "description": "The value to set."
+        }
+      ],
+      "retType": {
+        "type": "bool",
+        "description": "True if the field was successfully set, false otherwise."
       }
     }
   ],

@@ -73,11 +73,71 @@ enum ListenerKind {
     Cstv,
 }
 
+const MAX_TRACKED_CLIENT_SOUNDS: usize = 32;
+const SOS_STOP_SOUND_EVENT_HASH: &str = "CMsgSosStopSoundEventHash";
+const ENTITY_INDEX_MASK: u32 = 0x7FFF;
+
 #[derive(Default)]
 struct Tracks {
     // StopSound addresses an entity and event; each event has only one current cue owner.
     entity: HashMap<i32, HashMap<String, String>>,
     world: BTreeSet<String>,
+    // Per-recipient non-tactical sound history for isolated `!sound` off / `!stop`.
+    per_client: HashMap<i32, Vec<(i32, String)>>,
+}
+
+impl Tracks {
+    fn record_client(&mut self, slot: i32, source: i32, event: &str) {
+        if source == -1 {
+            return;
+        }
+        let entries = self.per_client.entry(slot).or_default();
+        entries.retain(|(existing_source, existing_event)| {
+            !(*existing_source == source && existing_event == event)
+        });
+        if entries.len() >= MAX_TRACKED_CLIENT_SOUNDS {
+            entries.remove(0);
+        }
+        entries.push((source, event.to_owned()));
+    }
+}
+
+/// Source 2 MurmurHash2 lowercase soundevent hash (`SEED = 0x5352_4332`).
+pub(crate) fn sound_event_hash(name: &str) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    const R: u32 = 24;
+    const SEED: u32 = 0x5352_4332;
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    let mut h = SEED ^ (len as u32);
+    let mut i = 0;
+    while i + 4 <= len {
+        let mut k = (bytes[i].to_ascii_lowercase() as u32)
+            | ((bytes[i + 1].to_ascii_lowercase() as u32) << 8)
+            | ((bytes[i + 2].to_ascii_lowercase() as u32) << 16)
+            | ((bytes[i + 3].to_ascii_lowercase() as u32) << 24);
+        k = k.wrapping_mul(M);
+        k ^= k >> R;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M);
+        h ^= k;
+        i += 4;
+    }
+    let rem = len - i;
+    if rem == 3 {
+        h ^= (bytes[i + 2].to_ascii_lowercase() as u32) << 16;
+    }
+    if rem >= 2 {
+        h ^= (bytes[i + 1].to_ascii_lowercase() as u32) << 8;
+    }
+    if rem >= 1 {
+        h ^= bytes[i].to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
 }
 
 pub(crate) struct Playback {
@@ -140,6 +200,7 @@ impl Playback {
     pub fn actor_disconnected(&mut self, actor: Actor, last_batch: Option<i32>) {
         self.actor_generations
             .insert(actor.slot, actor.generation + 1);
+        self.tracks.per_client.remove(&actor.slot);
         if let Some(tick) = last_batch {
             // The disconnected actor can still own world cues, but no longer has a listener slot.
             self.actor_reset_ticks.insert(actor, tick);
@@ -178,6 +239,10 @@ impl Playback {
 
     pub fn forget_entity(&mut self, handle: i32) {
         self.tracks.entity.remove(&handle);
+        self.tracks.per_client.retain(|_, entries| {
+            entries.retain(|(source, _)| *source != handle);
+            !entries.is_empty()
+        });
         if !self.next.is_empty() {
             self.next
                 .retain(|(scope, _), _| *scope != CursorScope::Entity(handle));
@@ -236,8 +301,78 @@ impl Playback {
             .drain()
             .flat_map(|(source, events)| events.into_keys().map(move |event| (source, event)))
             .collect();
+        self.tracks.per_client.clear();
         (world, spatial)
     }
+
+    pub fn take_client_tracks(&mut self, slot: i32) -> Vec<(i32, String)> {
+        self.tracks.per_client.remove(&slot).unwrap_or_default()
+    }
+}
+
+fn stop_user_message_imports_ready() -> bool {
+    unsafe {
+        std::ptr::addr_of!(s2sdk::__s2sdk_UserMessageFindMessageIdByName)
+            .read()
+            .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_UserMessageCreateFromId)
+                .read()
+                .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_UserMessageDestroy)
+                .read()
+                .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_UserMessageSend)
+                .read()
+                .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_UserMessageAddRecipient)
+                .read()
+                .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_PbSetInt32)
+                .read()
+                .is_some()
+            && std::ptr::addr_of!(s2sdk::__s2sdk_PbSetUInt32)
+                .read()
+                .is_some()
+    }
+}
+
+/// Stop every tracked non-tactical sound currently playing for `slot` only,
+/// using `CMsgSosStopSoundEventHash` so other listeners are unaffected.
+pub(crate) fn stop_client_sounds(slot: i32) -> usize {
+    let entries = with_state(|state| state.playback.take_client_tracks(slot)).unwrap_or_default();
+    if entries.is_empty() || !stop_user_message_imports_ready() {
+        return 0;
+    }
+    let message_id =
+        s2sdk::UserMessageFindMessageIdByName(&Str::from_str(SOS_STOP_SOUND_EVENT_HASH));
+    if message_id <= 0 {
+        plugify::warning!(
+            "imomoe_sounds: {SOS_STOP_SOUND_EVENT_HASH} unavailable; cannot stop client sounds"
+        );
+        return 0;
+    }
+    let hash_field = Str::from_str("soundevent_hash");
+    let source_field = Str::from_str("source_entity_index");
+    let mut stopped = 0;
+    for (source, event) in entries {
+        if source == -1 {
+            continue;
+        }
+        let msg = s2sdk::UserMessageCreateFromId(message_id);
+        if msg == 0 {
+            continue;
+        }
+        s2sdk::UserMessageAddRecipient(msg, slot);
+        let entity_index = ((source as u32) & ENTITY_INDEX_MASK) as i32;
+        if s2sdk::PbSetUInt32(msg, &hash_field, sound_event_hash(&event))
+            && s2sdk::PbSetInt32(msg, &source_field, entity_index)
+        {
+            s2sdk::UserMessageSend(msg);
+            stopped += 1;
+        }
+        s2sdk::UserMessageDestroy(msg);
+    }
+    stopped
 }
 
 pub(crate) fn stop_tracks((world, spatial): (BTreeSet<String>, Vec<(i32, String)>)) {
@@ -400,7 +535,12 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
             continue;
         };
         let tactical = name.starts_with("funrounds.tactical.");
-        if tactical != target.tactical() || spatial.is_some() != list.spatial {
+        if tactical != target.tactical()
+            && !(tactical && matches!(target, Target::All | Target::Team(_)))
+        {
+            continue;
+        }
+        if spatial.is_some() != list.spatial {
             continue;
         }
 
@@ -484,14 +624,24 @@ pub(crate) fn dispatch<'a>(names: impl IntoIterator<Item = &'a str>, target: Tar
         let Some(source) = spatial.map(|(source, _)| source).or_else(world) else {
             return false;
         };
-        s2sdk::EmitSoundToClient(
-            source,
-            &Arr::from(recipients),
-            &Str::from_str(&event),
-            1.0,
-            100.0,
-        );
+        if !recipients.is_empty() {
+            s2sdk::EmitSoundToClient(
+                source,
+                &Arr::from(recipients.clone()),
+                &Str::from_str(&event),
+                1.0,
+                100.0,
+            );
+        }
         with_state(|state| {
+            if !tactical {
+                for &recipient in &recipients {
+                    state
+                        .playback
+                        .tracks
+                        .record_client(recipient, source, &event);
+                }
+            }
             if spatial.is_some() {
                 state
                     .playback

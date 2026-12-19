@@ -246,8 +246,10 @@ impl Config {
                 && !list.interruptible
                 && list.audience == Audience::All
                 && list.distance.is_none_or(|d| d.is_finite() && d > 0.0)
+        } else if tactical {
+            !list.interruptible && list.audience == Audience::All && list.distance.is_none()
         } else {
-            !tactical && list.distance.is_none()
+            list.distance.is_none()
         };
         if !valid {
             return Err(format!("{name}: invalid spatial settings or audience").into());
@@ -386,10 +388,21 @@ mod tests {
     }
 
     #[test]
-    fn distance_requires_spatial_playback_and_tactical_cues_require_it_even_without_a_cap() {
+    fn distance_requires_spatial_playback_and_nonspatial_tactical_requires_all_unbounded() {
+        assert!(
+            Config::parse(
+                r#"{"funrounds":{"tactical":{"nuke_warning":{"spatial":false,"clips":["A"]}}}}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            Config::parse(r#"{"funrounds":{"tactical":{"nuke_warning":{"clips":["A"]}}}}"#).is_ok()
+        );
         for invalid in [
             r#"{"announcements":{"kill":{"clips":[],"distance":500}}}"#,
-            r#"{"funrounds":{"tactical":{"ghost_breath":{"clips":[]}}}}"#,
+            r#"{"funrounds":{"tactical":{"ghost_breath":{"clips":[],"spatial":false,"distance":500}}}}"#,
+            r#"{"funrounds":{"tactical":{"ghost_breath":{"clips":[],"spatial":false,"audience":"actor"}}}}"#,
+            r#"{"funrounds":{"tactical":{"ghost_breath":{"clips":[],"spatial":false,"interruptible":true}}}}"#,
             r#"{"funrounds":{"flavor":{"other":{"clips":[],"spatial":true,"audience":"actor"}}}}"#,
         ] {
             assert!(Config::parse(invalid).is_err(), "{invalid}");

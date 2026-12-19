@@ -14,7 +14,8 @@
 
 - **模式开局 BGM**：在 FunRounds 的 JSONC 模式对象中写 `"round_bgm_cue": "funrounds.flavor.knife_round_start"`；要让多个模式共用它，就把这一项放在主配置的 `defaults` 对象中。单个模式可用 `"round_bgm_cue": false` 清除继承。对应的 Sounds 曲目必须是非空间音轨。同一 Tick 内模式 BGM 真正发出才会取代 `announcements.round_start`。
 - **幽灵呼吸**：在模式的 `visual.ghost` 对象中设置 `breath_interval`（秒，`0` 关闭呼吸）和 `breath_distance`。距离取玩法与 Sounds 曲目中已设置上限的较小值；玩法侧设为 `0` 表示只用曲目自身的距离设置。
-- **聊天前缀**：设置 `chat_prefix_marker`（如 `"<prefix>"`）后，`!sound` 在聊天中使用 `imomoe_chat_prefix` 提供的前缀。未设置、前缀不可用或从玩家控制台执行 `sound` 时，只显示正文。
+- **聊天前缀**：设置 `chat_prefix_marker`（如 `"<prefix>"`）后，`!sound` 和 `!stop` 在聊天中使用 `imomoe_chat_prefix` 提供的前缀。未设置、前缀不可用或从玩家控制台执行 `sound` / `stop` 时，只显示正文。
+- **单人即时停音（`!sound` / `!stop`）**：玩家执行 `!sound` 关闭播报时会立刻经 `CMsgSosStopSoundEventHash` 仅对该玩家停止当前已记录的非战术音效/音乐；玩家也可执行 `!stop` 一次性停掉当前正在播放的非战术音效/音乐而不修改 `!sound` 偏好。
 
 ---
 
@@ -30,9 +31,9 @@
 }
 ```
 
-#### FunRounds 战术空间键（`funrounds.tactical.*`）
+#### FunRounds 战术键（`funrounds.tactical.*`）
 
-在 `sounds.jsonc` 的 `funrounds.tactical` 对象中填入玩法实际发出的短键名，配置 `"spatial": true`。战术音效面向范围内所有听众，不受 `!sound` 个人静音控制。以下是常用触发点；只添加一个新键不会让玩法主动播放它。
+在 `sounds.jsonc` 的 `funrounds.tactical` 对象中填入玩法实际发出的短键名。空间定位音效设置 `"spatial": true`；全图 2D 战术广播（如核弹警报 `nuke_warning` / `nuke_explosion`）可设置 `"spatial": false`。战术音效绕过 `!sound` 个人静音控制（且须保持 `audience: "all"`、`interruptible: false`）。以下是常用触发点；只添加一个新键不会让玩法主动播放它。
 
 | 战术键 | 触发场景 |
 | --- | --- |
@@ -48,6 +49,7 @@
 | `chicken_idle`、`chicken_panic` | 变鸡待机、受惊 |
 | `wood_build_toggle`、`wood_build_place`、`wood_build_complete` | 切换蓝图、放置、完工 |
 | `parry_block`、`parry_deflect`、`parry_fumble` | 刀格挡、反弹、失手 |
+| `nuke_warning`、`nuke_explosion` | 战术核弹警告、引爆（支持 `spatial: false` 全图 2D 战术广播或 `spatial: true` 空间定位） |
 | `weapon_charge_start`、`weapon_charge_fire` | 武器蓄力、击发的默认音效；玩法可指定其他 Cue |
 
 #### 受 `!sound` 控制的联动与播报键
