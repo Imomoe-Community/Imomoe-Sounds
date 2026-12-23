@@ -250,7 +250,14 @@ impl Playback {
     }
 
     pub fn take_interruptible(&mut self) -> BTreeSet<String> {
-        std::mem::take(&mut self.tracks.world)
+        let world = std::mem::take(&mut self.tracks.world);
+        if !world.is_empty() {
+            self.tracks.per_client.retain(|_, entries| {
+                entries.retain(|(_, event)| !world.contains(event));
+                !entries.is_empty()
+            });
+        }
+        world
     }
 
     fn take_spatial(&mut self, name: &str, source: i32) -> Option<String> {
@@ -259,7 +266,14 @@ impl Playback {
         if events.is_empty() {
             self.tracks.entity.remove(&source);
         }
-        event.map(|(event, _)| event)
+        let event = event.map(|(event, _)| event);
+        if let Some(ref stopped) = event {
+            self.tracks.per_client.retain(|_, entries| {
+                entries.retain(|(src, ev)| !(*src == source && ev == stopped));
+                !entries.is_empty()
+            });
+        }
+        event
     }
 
     fn prepare_event(
@@ -305,8 +319,23 @@ impl Playback {
         (world, spatial)
     }
 
-    pub fn take_client_tracks(&mut self, slot: i32) -> Vec<(i32, String)> {
-        self.tracks.per_client.remove(&slot).unwrap_or_default()
+    pub fn take_client_tracks(
+        &mut self,
+        slot: i32,
+        world_source: Option<i32>,
+    ) -> Vec<(i32, String)> {
+        let mut entries = self.tracks.per_client.remove(&slot).unwrap_or_default();
+        if let Some(source) = world_source {
+            for event in &self.tracks.world {
+                if !entries
+                    .iter()
+                    .any(|(src, ev)| *src == source && ev == event)
+                {
+                    entries.push((source, event.clone()));
+                }
+            }
+        }
+        entries
     }
 }
 
@@ -339,7 +368,9 @@ fn stop_user_message_imports_ready() -> bool {
 /// Stop every tracked non-tactical sound currently playing for `slot` only,
 /// using `CMsgSosStopSoundEventHash` so other listeners are unaffected.
 pub(crate) fn stop_client_sounds(slot: i32) -> usize {
-    let entries = with_state(|state| state.playback.take_client_tracks(slot)).unwrap_or_default();
+    let world_source = world();
+    let entries = with_state(|state| state.playback.take_client_tracks(slot, world_source))
+        .unwrap_or_default();
     if entries.is_empty() || !stop_user_message_imports_ready() {
         return 0;
     }
@@ -846,5 +877,53 @@ mod tests {
                 .as_deref(),
             Some("B2")
         );
+    }
+
+    #[test]
+    fn pruning_and_world_bgm_survive_per_client_fifo_eviction() {
+        let config = Config::parse(r#"{"announcements":{"bgm":{"clips":["B1"]}}}"#).unwrap();
+        let mut playback = Playback::new(config).unwrap();
+
+        playback.tracks.world.insert("bgm_event".into());
+        playback.tracks.record_client(3, 1, "bgm_event");
+        playback
+            .tracks
+            .entity
+            .entry(10)
+            .or_default()
+            .insert("spatial_ev".into(), "spatial_cue".into());
+        playback.tracks.record_client(3, 10, "spatial_ev");
+
+        // Spatial replacement prunes the superseded event from per_client.
+        assert_eq!(
+            playback.take_spatial("spatial_cue", 10).as_deref(),
+            Some("spatial_ev")
+        );
+        assert!(
+            !playback.tracks.per_client[&3]
+                .iter()
+                .any(|(s, e)| *s == 10 && e == "spatial_ev")
+        );
+
+        // Flood more than MAX_TRACKED_CLIENT_SOUNDS events so bgm_event is evicted from per_client.
+        for i in 0..(MAX_TRACKED_CLIENT_SOUNDS + 4) {
+            playback.tracks.record_client(3, 50, &format!("sfx_{i}"));
+        }
+        assert!(
+            !playback.tracks.per_client[&3]
+                .iter()
+                .any(|(_, e)| e == "bgm_event")
+        );
+
+        // Live world BGM is still included when stopping one client, without clearing global state.
+        let stopped = playback.take_client_tracks(3, Some(1));
+        assert!(stopped.iter().any(|(s, e)| *s == 1 && e == "bgm_event"));
+        assert!(playback.tracks.world.contains("bgm_event"));
+
+        // Stopping interruptible tracks also prunes them from per_client for other clients.
+        playback.tracks.record_client(4, 1, "bgm_event");
+        let cleared = playback.take_interruptible();
+        assert!(cleared.contains("bgm_event"));
+        assert!(!playback.tracks.per_client.contains_key(&4));
     }
 }
