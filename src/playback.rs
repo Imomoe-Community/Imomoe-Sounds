@@ -430,6 +430,12 @@ pub(crate) fn precache(config: &Config) -> BTreeSet<String> {
         );
         return ready;
     }
+    if pack.events == "soundevents/soundevents_addon.vsndevts" {
+        plugify::warning!(
+            "imomoe_sounds: '{}' can be shadowed by community/Workshop maps (e.g. ar_pool_day); prefer a unique soundevents/*.vsndevts filename",
+            pack.events
+        );
+    }
     if !exists(&pack.events) {
         plugify::warning!(
             "imomoe_sounds: {}_c unavailable; custom clips disabled",
