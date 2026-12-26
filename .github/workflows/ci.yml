@@ -27,7 +27,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install pinned Rust toolchain
         shell: pwsh
@@ -39,7 +39,7 @@ jobs:
           "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
 
       - name: Cache Cargo dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -49,7 +49,7 @@ jobs:
             imomoe-sounds-cargo-deps-${{ runner.os }}-${{ matrix.platform }}-rust-${{ env.RUSTUP_TOOLCHAIN }}-
 
       - name: Cache build targets
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: target
           key: imomoe-sounds-cargo-target-${{ runner.os }}-${{ matrix.platform }}-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**/*.rs') }}
