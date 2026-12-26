@@ -9,7 +9,24 @@ type GetChatPrefix = unsafe extern "C" fn(&mut Str) -> bool;
 #[unsafe(no_mangle)]
 static mut __imomoe_chat_prefix_GetChatPrefix: Option<GetChatPrefix> = None;
 
+fn provider_loaded() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        plugify::is_loaded(
+            plugify::StrView::new("imomoe_chat_prefix"),
+            plugify::StrView::new(">=0.1.0"),
+        )
+    }
+}
+
 pub(super) fn draw() -> Option<String> {
+    if !provider_loaded() {
+        return None;
+    }
     let get = unsafe { std::ptr::addr_of!(__imomoe_chat_prefix_GetChatPrefix).read() }?;
     let mut prefix = Str::new();
     if !unsafe { get(&mut prefix) } {

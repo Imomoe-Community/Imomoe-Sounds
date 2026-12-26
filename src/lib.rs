@@ -1488,7 +1488,7 @@ mod tests {
 
     #[test]
     fn workshop_manifest_precaches_only_discovered_assets_on_each_map() {
-        const ADDON: u64 = 3070244462;
+        const ADDON: u64 = 1234567890;
         const TABLE: &str = "soundevents/test.vsndevts_c";
         const LEFT: &str = "sounds/left.vsnd_c";
         const RIGHT: &str = "sounds/right.vsnd_c";
@@ -1529,7 +1529,7 @@ mod tests {
         with_player_test_state(
             r#"{
               "workshop": {
-                "id": 3070244462,
+                "id": 1234567890,
                 "events": "soundevents/test.vsndevts",
                 "resources": {
                   "Addon.Left": "sounds/left.vsnd",

@@ -7,7 +7,7 @@
   "chat_prefix_marker": "<prefix>",
   "workshop": {
     "id": 1234567890,
-    "events": "soundevents/soundevents_addon.vsndevts",
+    "events": "soundevents/soundevents_custom.vsndevts",
     "resources": {
       "Imomoe.kill_a": "sounds/imomoe/kill_a.vsnd",
       "Imomoe.kill_b": "sounds/imomoe/kill_b.vsnd",

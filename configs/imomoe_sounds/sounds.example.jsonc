@@ -10,7 +10,7 @@
   // See sounds.workshop.example.jsonc for a complete Workshop example.
   // "workshop": {
   //   "id": 1234567890,
-  //   "events": "soundevents/soundevents_addon.vsndevts",
+  //   "events": "soundevents/soundevents_custom.vsndevts",
   //   "resources": {
   //     "Custom.Kill1": "sounds/custom/kill1.vsnd"
   //   }
