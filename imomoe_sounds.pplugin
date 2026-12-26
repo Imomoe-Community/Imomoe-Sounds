@@ -1,10 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/untrustedmodders/plugify/refs/tags/v3.1.0/schemas/plugin.schema.json",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "name": "imomoe_sounds",
   "description": "Configurable CS2 announcements and per-player sound preferences",
   "author": "Mai Ooizumi",
-  "website": "https://github.com/Mai-Ooizumi",
+  "website": "https://github.com/Imomoe-Community/Imomoe-Sounds",
   "license": "AGPL-3.0-or-later",
   "entry": "bin/imomoe_sounds",
   "platforms": [],
@@ -54,7 +54,7 @@
     {
       "name": "BroadcastCue",
       "funcName": "BroadcastCue",
-      "description": "Emit a world cue to all clients (0) or a team (2/3), respecting preferences.",
+      "description": "Emit a non-spatial cue to all clients (0) or a team (2/3). Non-spatial tactical cues bypass personal preferences; other cues respect !sound.",
       "paramTypes": [
         {
           "name": "cue",

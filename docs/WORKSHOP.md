@@ -41,6 +41,7 @@ Imomoe Sounds 通过 S2SDK 的 `s2_extra_addons` 将同一份 Workshop 音效包
 
 ### 3. 制作与编译 SoundEvent 规范
 
+- **唯一文件名规则**：务必为音效包使用唯一的 `.vsndevts` 路径（例如 `soundevents/soundevents_custom.vsndevts`），**不要**使用通用的 `soundevents/soundevents_addon.vsndevts`——许多社区/创意工坊地图（如 `ar_pool_day`）也自带 `soundevents_addon.vsndevts_c`，会按挂载顺序遮蔽音效包中的同名文件。
 - **UI 播报与背景音乐（`announcements` / `funrounds.flavor`）**：
   - 在 Source 2 `.vsndevts` 中将 `mixgroup` 设为 `"UI"`，并关闭距离衰减与混响（`use_distance_volume_mapping_curve = false`、`distance_effect_mix = 0.0`），以确保不被客户端 `snd_musicvolume 0` 屏蔽。
 - **空间战术提示（`funrounds.tactical`）**：
@@ -50,9 +51,9 @@ Imomoe Sounds 通过 S2SDK 的 `s2_extra_addons` 将同一份 Workshop 音效包
 
 ---
 
-### 4. 客户端下载验收
+### 4. 客户端下载验证
 
-使用未本地缓存该 Workshop 物品的客户端进行 [公共分发验收](ACCEPTANCE.md#3-公共-workshop-分发)。若复用测试客户端，请先退出 CS2，在 Steam 客户端中订阅并等待下载完成后再取消订阅，以同时清理本地文件与 Steam 安装记录。
+使用未本地缓存该 Workshop 物品的客户端连接服务器，确认下载完成并能正常播放自定义 SoundEvent。若复用测试客户端，请先退出 CS2，在 Steam 客户端中订阅并等待下载完成后再取消订阅，以同时清理本地文件与 Steam 安装记录。
 
 ---
 
@@ -80,13 +81,14 @@ Imomoe Sounds distributes a shared Workshop sound pack via S2SDK `s2_extra_addon
 
 ### 2. Server Auto-Update & Storage Location
 
-- Set `s2_addon_mount_download 1` to let S2SDK fetch Workshop updates in the background on map load (applied on the next map change or restart), or manually run `s2_download_addon <WORKSHOP_ID>` when kept at `0`.
-- Dedicated servers download Workshop VPKs into `<EXECUTABLE_PATH>/steamapps/workshop/content/730/<WORKSHOP_ID>/`. Inspect mounted paths with `s2_print_searchpaths`.
+- S2SDK's `s2_addon_mount_download` defaults to `0` (already downloaded Workshop items do not auto-update). Set `s2_addon_mount_download 1` to fetch updates in the background on map load (taking effect on the next map change or restart), or run `s2_download_addon <WORKSHOP_ID>` manually and change map after the download finishes.
+- Dedicated servers download Workshop VPKs into `<EXECUTABLE_PATH>/steamapps/workshop/content/730/<WORKSHOP_ID>/` (for example `game/bin/win64/steamapps/workshop/content/730/<WORKSHOP_ID>/` or `game/bin/linuxsteamrt64/steamapps/workshop/content/730/<WORKSHOP_ID>/`). Inspect mounted paths with `s2_print_searchpaths`.
 
 ---
 
 ### 3. Authoring & Compiling SoundEvents
 
+- **Unique Filename Rule**: Always use a unique `.vsndevts` filename under `soundevents/` (for example, `soundevents/soundevents_custom.vsndevts`). Do **not** use the generic `soundevents/soundevents_addon.vsndevts`, because community and Workshop maps (such as `ar_pool_day`) commonly ship their own `soundevents_addon.vsndevts_c` and shadow your pack depending on mount order.
 - **UI Announcements & Mode BGM (`announcements` / `funrounds.flavor`)**: Set `mixgroup = "UI"`, `use_distance_volume_mapping_curve = false`, and `distance_effect_mix = 0.0` so `snd_musicvolume 0` does not mute announcements.
 - **Spatial Tactical Cues (`funrounds.tactical`)**: Use mono audio sources with appropriate 3D distance attenuation curves rather than 2D UI templates.
 - **Loudness & Compilation**: Normalize loudness prior to compiling `.vsnd_c` and `.vsndevts_c` via CS2 Workshop Tools.
@@ -95,4 +97,4 @@ Imomoe Sounds distributes a shared Workshop sound pack via S2SDK `s2_extra_addon
 
 ### 4. Client Download Verification
 
-Test with an uncached client following [Workshop Acceptance](ACCEPTANCE.md#3-public-workshop-distribution). To clear a test client's cache cleanly, exit CS2, subscribe and finish downloading on Steam, then unsubscribe.
+Connect with an uncached client and verify the Workshop pack downloads and plays custom SoundEvents cleanly. To reset a test client's cache, exit CS2, subscribe and wait for Steam to finish downloading, then unsubscribe.

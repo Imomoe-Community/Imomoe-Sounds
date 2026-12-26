@@ -12,24 +12,18 @@ Thank you for contributing to **Imomoe Sounds**! Please review these guidelines 
 
 Built with Rust 2024 Edition against [Plugify](https://github.com/untrustedmodders/plugify) and [S2SDK](https://github.com/untrustedmodders/plugify-plugin-s2sdk):
 
-- **Rust 工具链 / Toolchain**：请通过 `rust-toolchain.toml` 使用固定的 `1.99.1` 版本（含 `rustfmt` 与 `clippy`）：
+- **Rust 工具链 / Toolchain**：请通过 `rust-toolchain.toml` 使用固定的 `1.101.0` 版本（含 `rustfmt` 与 `clippy`）：
   ```bash
-  rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+  rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy
   ```
 - **操作系统支持 / Supported OS**：Windows x86_64 MSVC、Linux x86_64 GNU（发布环境建议基于 Steam Runtime Sniper）。
 
 ---
 
-## 2. 质量门禁与本地验证 / Quality Gates
+## 2. Quality Gates / 质量门禁与本地验证
 
-所有提交必须通过以下四项标准门禁 / Every submission must pass all four checks:
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo build --release --locked
-```
+所有提交必须通过 [README](README.md#building--development) 中的四项 Rust 门禁（`fmt`、`clippy -D warnings`、`test --locked`、`build --release --locked`）。
+Every submission must pass the four Rust checks in [README](README.md#building--development).
 
 ---
 

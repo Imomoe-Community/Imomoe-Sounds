@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.2] - 2026-12-25
+
+### 简体中文
+
+- 新增 `!stop` 指令，并在玩家通过 `!sound` 静音或执行 `!stop` 时经 `CMsgSosStopSoundEventHash` 仅对该玩家立即停止当前正在播放的非战术音效/音乐；同时裁剪过期单人音轨并确保活跃的全图 BGM 超出 FIFO 上限后仍可正常停止。
+- `BroadcastCue` 现支持非空间 2D 战术广播（`funrounds.tactical.*` 且 `spatial: false`），并修正空间战术提示归属、听众资格判断、观察者字段缓存及与服务端默认值一致的玩家偏好清理。
+- 当 `workshop.events` 使用易被社区/创意工坊地图遮蔽的 `soundevents/soundevents_addon.vsndevts` 时输出运行期警告，并将公开示例配置与 [Workshop 指南](docs/WORKSHOP.md) 更新为唯一文件名 `soundevents/soundevents_custom.vsndevts`。
+- 为可选 `imomoe_chat_prefix` 集成补充 `plugify::is_loaded` 热卸载守卫，避免前缀插件卸载后调用悬空函数指针。
+- 更新 [sounds.schema.json](configs/imomoe_sounds/schemas/sounds.schema.json) 中的战术 Cue 键示例（替换退役的 `wood_build_*` 为 `deployable_*`）并同步中英文文档。
+
+### English
+
+- Added `!stop` and per-client immediate stop via `CMsgSosStopSoundEventHash` when muting with `!sound` or running `!stop`, while pruning per-client track history and keeping live world BGM stoppable past the FIFO limit.
+- Allowed non-spatial 2D tactical broadcasts through `BroadcastCue` (`funrounds.tactical.*` with `spatial: false`), and fixed spatial cue ownership, listener eligibility, observer field caching, and cleanup of preference overrides matching the current server default.
+- Added a runtime warning when `workshop.events` points to shadow-prone `soundevents/soundevents_addon.vsndevts`, and updated public example configs and [docs/WORKSHOP.md](docs/WORKSHOP.md) to use unique `soundevents/soundevents_custom.vsndevts`.
+- Guarded optional `imomoe_chat_prefix` calls with `plugify::is_loaded` so hot-unloading the prefix plugin cannot leave a dangling function pointer.
+- Updated tactical cue examples in [sounds.schema.json](configs/imomoe_sounds/schemas/sounds.schema.json) (replacing retired `wood_build_*` with `deployable_*`) and synced documentation.
+
+---
+
 ## [0.2.1] - 2026-12-01
 
 ### 简体中文
